@@ -26,6 +26,7 @@ import {
 } from '../../data/techTree';
 import {
   COLLABORATION_MULTIPLIER,
+  ELDER_TEACH_MULTIPLIER,
   FIRE_FUEL_PER_WOOD_MS,
   MAX_ENERGY,
   MAX_FIRE_FUEL_MS,
@@ -61,6 +62,7 @@ import { ResourceNode, Structure, tileIsOpen } from './civilization';
 import type { Game } from './game';
 import { GameId, parseGameId } from './ids';
 import { blocked, movePlayer } from './movement';
+import { lifeStage } from './civFamily';
 import type { Player } from './player';
 
 // The civilization game rules. Every function validates its inputs against the current
@@ -823,6 +825,7 @@ export function teach(
   const points =
     TEACH_POINTS_PER_SESSION *
     techMultiplier(knownTechs(game.world, teacher), 'teachSpeed') *
+    (lifeStage(game, teacher, now) === 'elder' ? ELDER_TEACH_MULTIPLIER : 1) *
     energyFactor(learner);
   const progress = Math.min(tech.requiredCognitiveProgress, (learner.researchProgress[techId] ?? 0) + points);
   if (progress >= tech.requiredCognitiveProgress) {

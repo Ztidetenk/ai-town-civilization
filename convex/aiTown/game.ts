@@ -28,10 +28,13 @@ import { parseMap, serializeMap } from '../util/object';
 import { validateArgs } from '../util/validate';
 import {
   CivEvent,
+  CivHistoryEntry,
   ScratchpadEntry,
   civEventFields,
+  civHistoryFields,
   scratchpadEntryFields,
 } from './civilization';
+import { elapsedDays } from '../../data/calendar';
 import { tickCivilization } from './civTick';
 import { considerBirth } from './civFamily';
 import type { Conversation } from './conversation';
@@ -54,6 +57,7 @@ const gameStateDiff = v.object({
   agentOperations: v.array(v.object({ name: v.string(), args: v.any() })),
   // Side effects the engine can't write itself; `saveDiff` inserts them.
   civEvents: v.optional(v.array(v.object(civEventFields))),
+  civHistory: v.optional(v.array(v.object(civHistoryFields))),
   scratchpad: v.optional(v.array(v.object(scratchpadEntryFields))),
 });
 type GameStateDiff = Infer<typeof gameStateDiff>;
@@ -75,6 +79,7 @@ export class Game extends AbstractGame {
 
   pendingOperations: Array<{ name: string; args: any }> = [];
   pendingCivEvents: CivEvent[] = [];
+  pendingCivHistory: CivHistoryEntry[] = [];
   pendingScratchpad: ScratchpadEntry[] = [];
 
   numPathfinds: number;
@@ -179,6 +184,15 @@ export class Game extends AbstractGame {
 
   recordCivEvent(event: CivEvent) {
     this.pendingCivEvents.push(event);
+  }
+
+  /** Game days elapsed since the founding (data/calendar.ts). */
+  today(now: number): number {
+    return elapsedDays(this.world.civ.clock(now), now);
+  }
+
+  recordCivHistory(entry: CivHistoryEntry) {
+    this.pendingCivHistory.push(entry);
   }
 
   /**
@@ -308,10 +322,12 @@ export class Game extends AbstractGame {
       world: { ...this.world.serialize(), historicalLocations },
       agentOperations: this.pendingOperations,
       civEvents: this.pendingCivEvents,
+      civHistory: this.pendingCivHistory,
       scratchpad: this.pendingScratchpad,
     };
     this.pendingOperations = [];
     this.pendingCivEvents = [];
+    this.pendingCivHistory = [];
     this.pendingScratchpad = [];
     if (this.descriptionsModified) {
       result.playerDescriptions = serializeMap(this.playerDescriptions);
@@ -418,6 +434,9 @@ export class Game extends AbstractGame {
     // Persist civilization side effects queued by the engine.
     for (const event of diff.civEvents ?? []) {
       await ctx.db.insert('civEvents', { worldId, ...event });
+    }
+    for (const entry of diff.civHistory ?? []) {
+      await ctx.db.insert('civHistory', { worldId, ...entry });
     }
     const scratchpadPlayers = new Set<string>();
     for (const entry of diff.scratchpad ?? []) {

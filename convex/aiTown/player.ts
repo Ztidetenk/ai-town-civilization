@@ -72,10 +72,15 @@ export const serializedPlayer = {
   wellFedUntil: v.optional(v.number()),
   // Last research/collaboration/teaching action, for the research cooldown.
   lastResearchAt: v.optional(v.number()),
-  // Engine time this person was born in the world (founders have none).
-  bornAt: v.optional(v.number()),
-  // Engine time of this person's most recent child, for the birth cooldown.
-  lastBirthAt: v.optional(v.number()),
+  // Game day (elapsed days, data/calendar.ts) this person was born; founders get a day
+  // before the founding so they start as adults.
+  bornDay: v.optional(v.number()),
+  // Game day of this person's most recent child, for the birth cooldown.
+  lastBirthDay: v.optional(v.number()),
+  // Parents, for children born in the world (heirs and family ties).
+  parents: v.optional(v.array(playerId)),
+  // Game day starvation began; a full day of it is fatal.
+  starvingSinceDay: v.optional(v.number()),
 };
 export type SerializedPlayer = ObjectType<typeof serializedPlayer>;
 
@@ -99,8 +104,10 @@ export class Player {
   task?: PlayerTask;
   wellFedUntil?: number;
   lastResearchAt?: number;
-  bornAt?: number;
-  lastBirthAt?: number;
+  bornDay?: number;
+  lastBirthDay?: number;
+  parents?: string[];
+  starvingSinceDay?: number;
 
   constructor(serialized: SerializedPlayer) {
     const { id, human, pathfinding, activity, lastInput, position, facing, speed } = serialized;
@@ -112,8 +119,10 @@ export class Player {
     this.task = serialized.task;
     this.wellFedUntil = serialized.wellFedUntil;
     this.lastResearchAt = serialized.lastResearchAt;
-    this.bornAt = serialized.bornAt;
-    this.lastBirthAt = serialized.lastBirthAt;
+    this.bornDay = serialized.bornDay;
+    this.lastBirthDay = serialized.lastBirthDay;
+    this.parents = serialized.parents;
+    this.starvingSinceDay = serialized.starvingSinceDay;
     this.id = parseGameId('players', id);
     this.human = human;
     this.pathfinding = pathfinding;
@@ -315,8 +324,10 @@ export class Player {
       task: this.task,
       wellFedUntil: this.wellFedUntil,
       lastResearchAt: this.lastResearchAt,
-      bornAt: this.bornAt,
-      lastBirthAt: this.lastBirthAt,
+      bornDay: this.bornDay === undefined ? undefined : Math.round(this.bornDay * 1000) / 1000,
+      lastBirthDay: this.lastBirthDay,
+      parents: this.parents,
+      starvingSinceDay: this.starvingSinceDay,
     };
   }
 }

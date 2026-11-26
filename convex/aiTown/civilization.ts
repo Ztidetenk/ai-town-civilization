@@ -12,6 +12,7 @@ import {
   townEra,
 } from '../../data/techTree';
 import type { WorldMap } from './worldMap';
+import type { Clock } from '../../data/calendar';
 
 // Engine-side civilization state. Everything here lives in the `worlds` document and is
 // loaded and saved every step, so it only holds compact IDs, coordinates and numbers.
@@ -66,10 +67,13 @@ export const civEventFields = {
     v.literal('built'),
     v.literal('broadcast'),
     v.literal('born'),
+    v.literal('died'),
   ),
   playerId: v.optional(playerId),
   // For births: the two parents.
   parentIds: v.optional(v.array(playerId)),
+  // Free-text detail, e.g. the cause of a death.
+  detail: v.optional(v.string()),
   otherPlayerId: v.optional(playerId),
   // Compact IDs from `data/techTree.ts`; the UI looks up names.
   techId: v.optional(v.string()),
@@ -222,7 +226,24 @@ export const serializedCivilization = {
   seeded: v.boolean(),
   // Engine time of Day 1, 06:00 on the in-game calendar (data/calendar.ts).
   foundedAt: v.optional(v.number()),
+  // Adjustable day length, re-anchored whenever it changes so the date never jumps.
+  dayLengthMs: v.optional(v.number()),
+  anchorTime: v.optional(v.number()),
+  anchorDay: v.optional(v.number()),
+  // The last game day a history snapshot was recorded for.
+  lastSnapshotDay: v.optional(v.number()),
 };
+
+// One row per game day in the `civHistory` table, for the history chart.
+export const civHistoryFields = {
+  day: v.number(),
+  population: v.number(),
+  techs: v.number(),
+  shells: v.number(),
+  structures: v.number(),
+  time: v.number(),
+};
+export type CivHistoryEntry = ObjectType<typeof civHistoryFields>;
 export type SerializedCivilization = ObjectType<typeof serializedCivilization>;
 
 export class Civilization {
@@ -230,6 +251,10 @@ export class Civilization {
   publicKnowledge: Set<TechId>;
   seeded: boolean;
   foundedAt?: number;
+  dayLengthMs?: number;
+  anchorTime?: number;
+  anchorDay?: number;
+  lastSnapshotDay?: number;
 
   constructor(serialized: SerializedCivilization) {
     this.discovered = new Map();
@@ -242,6 +267,27 @@ export class Civilization {
     this.publicKnowledge = new Set(serialized.publicKnowledge.filter(isTechId));
     this.seeded = serialized.seeded;
     this.foundedAt = serialized.foundedAt;
+    this.dayLengthMs = serialized.dayLengthMs;
+    this.anchorTime = serialized.anchorTime;
+    this.anchorDay = serialized.anchorDay;
+    this.lastSnapshotDay = serialized.lastSnapshotDay;
+  }
+
+  /** Calendar state for data/calendar.ts (founded "now" if the world predates it). */
+  clock(now: number): Clock {
+    return {
+      foundedAt: this.foundedAt ?? now,
+      dayLengthMs: this.dayLengthMs,
+      anchorTime: this.anchorTime,
+      anchorDay: this.anchorDay,
+    };
+  }
+
+  setClock(clock: Clock) {
+    this.foundedAt = clock.foundedAt;
+    this.dayLengthMs = clock.dayLengthMs;
+    this.anchorTime = clock.anchorTime;
+    this.anchorDay = clock.anchorDay;
   }
 
   static empty(): Civilization {
@@ -262,6 +308,10 @@ export class Civilization {
       publicKnowledge: [...this.publicKnowledge],
       seeded: this.seeded,
       foundedAt: this.foundedAt,
+      dayLengthMs: this.dayLengthMs,
+      anchorTime: this.anchorTime,
+      anchorDay: this.anchorDay,
+      lastSnapshotDay: this.lastSnapshotDay,
     };
   }
 }

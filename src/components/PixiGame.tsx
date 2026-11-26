@@ -116,7 +116,12 @@ export const PixiGame = (props: {
         alpha={
           props.game.world.civ.foundedAt === undefined
             ? 0
-            : darkness(gameDate(props.game.world.civ.foundedAt, props.historicalTime ?? Date.now()))
+            : darkness(
+                gameDate(
+                  props.game.world.civ.clock(props.historicalTime ?? Date.now()),
+                  props.historicalTime ?? Date.now(),
+                ),
+              )
         }
       />
       {players.map(

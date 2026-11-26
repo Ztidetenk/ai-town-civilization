@@ -1,13 +1,14 @@
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { Id } from '../../convex/_generated/dataModel';
-import { ITEMS, TECHS, inventoryWeight, isItemId, isTechId } from '../../data/techTree.ts';
+import { ITEMS, TECHS, goodsValue, inventoryWeight, isItemId, isTechId } from '../../data/techTree.ts';
 import { MAX_ENERGY, MAX_HUNGER } from '../../convex/constants.ts';
 import { carryCapacity, knownTechs } from '../../convex/aiTown/civRules.ts';
 import type { Player } from '../../convex/aiTown/player.ts';
 import { ServerGame } from '../hooks/serverGame.ts';
 import { taskLabel } from '../civ/civUi.ts';
-import { ageInDays, formatDate, gameDate } from '../../data/calendar.ts';
+import { ADULT_AGE_DAYS, ELDER_AGE_DAYS } from '../../convex/constants.ts';
+import { ageInDays, dateFromDays, elapsedDays, formatDate } from '../../data/calendar.ts';
 
 // Per-agent civilization inspector, shown in the side panel for the selected player:
 // needs, what they're doing and thinking, what they carry, and what they know.
@@ -54,6 +55,9 @@ export default function CivPlayerInfo({
   const task = taskLabel(game.world, player, now);
   const goal = agent?.goalTechId && isTechId(agent.goalTechId) ? agent.goalTechId : undefined;
   const wellFed = (player.wellFedUntil ?? 0) > now;
+  const age =
+    player.bornDay === undefined ? 0 : ageInDays(player.bornDay, elapsedDays(game.world.civ.clock(now), now));
+  const stage = age < ADULT_AGE_DAYS ? 'child' : age >= ELDER_AGE_DAYS ? 'elder' : 'adult';
 
   return (
     <div className="box mb-6">
@@ -69,14 +73,16 @@ export default function CivPlayerInfo({
             <span className="text-brown-300">💰 Money: </span>
             <span className="font-bold">🐚 {player.inventory.shells ?? 0}</span> shells
           </p>
-          {player.bornAt !== undefined && game.world.civ.foundedAt !== undefined && (
+          <p className="text-xs">
+            <span className="text-brown-300">Goods worth </span>~{goodsValue(player.inventory)} shells
+          </p>
+          {player.bornDay !== undefined && game.world.civ.foundedAt !== undefined && (
             <p className="text-xs">
               <span className="text-brown-300">Born </span>
-              {formatDate(gameDate(game.world.civ.foundedAt, player.bornAt))}
+              {formatDate(dateFromDays(player.bornDay))}
               {' · '}
-              {ageInDays(player.bornAt, now) === 0
-                ? 'a newborn'
-                : `${ageInDays(player.bornAt, now)} day${ageInDays(player.bornAt, now) === 1 ? '' : 's'} old`}
+              {age === 0 ? 'a newborn' : `${age} day${age === 1 ? '' : 's'} old`}
+              {` · ${stage}`}
             </p>
           )}
         </div>

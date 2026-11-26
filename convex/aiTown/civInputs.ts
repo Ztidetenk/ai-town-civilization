@@ -21,6 +21,7 @@ import {
 import { ActionResult, fail, ok } from './civRules';
 import { movePlayer } from './movement';
 import { Conversation } from './conversation';
+import { DAY_LENGTH_OPTIONS_MIN, retime } from '../../data/calendar';
 import {
   RESOURCE_TYPE_IDS,
   isEraId,
@@ -230,6 +231,20 @@ export const civInputs = {
     direction: v.union(v.literal('deposit'), v.literal('withdraw')),
     itemId: v.string(),
     quantity: v.number(),
+  }),
+
+  // Changes how many real minutes a game day lasts. The clock is re-anchored so the
+  // current date doesn't jump.
+  setDayLength: inputHandler({
+    args: { minutes: v.number() },
+    handler: (game, now, args) => {
+      if (!(DAY_LENGTH_OPTIONS_MIN as readonly number[]).includes(args.minutes)) {
+        throw new Error(`Day length must be one of ${DAY_LENGTH_OPTIONS_MIN.join(', ')} minutes.`);
+      }
+      const civ = game.world.civ;
+      civ.setClock(retime(civ.clock(now), now, args.minutes * 60_000));
+      return { minutes: args.minutes };
+    },
   }),
 
   // Completes an agent's cognition operation with the action it chose.

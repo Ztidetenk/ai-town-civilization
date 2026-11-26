@@ -293,3 +293,22 @@ export const agentMind = query({
     };
   },
 });
+
+// Daily civilization snapshots (oldest first) for the history chart.
+export const civHistory = query({
+  args: { worldId: v.id('worlds') },
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query('civHistory')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId))
+      .order('desc')
+      .take(60);
+    return rows.reverse().map(({ day, population, techs, shells, structures }) => ({
+      day,
+      population,
+      techs,
+      shells,
+      structures,
+    }));
+  },
+});

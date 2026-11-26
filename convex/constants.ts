@@ -155,3 +155,22 @@ export const BIRTH_MAX_HUNGER = 40;
 export const FAMILY_FIRE_RADIUS = 8;
 export const BIRTH_ENERGY_COST = 25;
 export const BIRTH_HUNGER_COST = 15;
+
+// ---------------------------------------------------------------------------
+// Ageing and death (all in game days; see data/calendar.ts)
+// ---------------------------------------------------------------------------
+
+// Founders arrive as young adults.
+export const FOUNDER_AGE_DAYS = 16;
+// Children become adults (and can start families) at this age.
+export const ADULT_AGE_DAYS = 4;
+// Elders teach more effectively but no longer have children.
+export const ELDER_AGE_DAYS = 40;
+export const ELDER_TEACH_MULTIPLIER = 1.5;
+// Each person's natural lifespan is LIFESPAN_MIN_DAYS plus up to LIFESPAN_SPREAD_DAYS.
+export const LIFESPAN_MIN_DAYS = 48;
+export const LIFESPAN_SPREAD_DAYS = 16;
+// Starving (no energy, maximum hunger) for this long is fatal.
+export const STARVATION_DEATH_DAYS = 1;
+// Nobody dies if it would leave fewer people than this, so the world never empties.
+export const MIN_SURVIVORS = 2;

@@ -1,10 +1,15 @@
 import * as gentle from '../../data/gentle';
 import { GAME_DAY_MS } from '../../data/calendar';
-import { RESOURCE_TYPES, RESOURCE_TYPE_IDS } from '../../data/techTree';
-import { MAX_POPULATION } from '../constants';
-import { buildCognitionContext, buildCognitionMessages, extractResearchTag } from '../agent/cognition';
+import { RESOURCE_TYPES, RESOURCE_TYPE_IDS, goodsValue, itemValue } from '../../data/techTree';
+import { ELDER_AGE_DAYS, MAX_POPULATION, RESEARCH_COOLDOWN_MS } from '../constants';
+import {
+  buildCognitionContext,
+  buildCognitionMessages,
+  extractResearchTag,
+  parseDecision,
+} from '../agent/cognition';
 import { Agent } from './agent';
-import { birthProblem, considerBirth } from './civFamily';
+import { ageOf, birthProblem, considerBirth, lifeStage, lifespanDays, tickLife } from './civFamily';
 import { Structure, tileIsOpen } from './civilization';
 import { Conversation } from './conversation';
 import { Game } from './game';
@@ -105,7 +110,8 @@ describe('births', () => {
     expect(game.world.players.size).toBe(3);
     const child = [...game.world.players.values()].find((p) => p.id !== ada.id && p.id !== bo.id)!;
     expect([...child.knownTech].sort()).toEqual(['fire', 'observation']);
-    expect(child.bornAt).toBe(T0);
+    expect(child.bornDay).toBeCloseTo(0);
+    expect(child.parents).toEqual([ada.id, bo.id]);
     const desc = game.playerDescriptions.get(child.id)!;
     expect(desc.name).toBe('Ash');
     expect(desc.description).toMatch(/born on Day 1 of Spring, Year 1 to Ada and Bo/);
@@ -115,7 +121,7 @@ describe('births', () => {
     expect(game.descriptionsModified).toBe(true);
     expect(game.pendingCivEvents.at(-1)).toMatchObject({ kind: 'born', playerId: child.id, parentIds: [ada.id, bo.id] });
     expect(ada.energy).toBe(75);
-    expect(ada.lastBirthAt).toBe(T0);
+    expect(ada.lastBirthDay).toBeCloseTo(0);
     expect(blocked(game, T0, child.position, child.id)).toBeNull();
   });
 
@@ -144,7 +150,7 @@ describe('births', () => {
     expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/campfire/);
 
     s = familyScene();
-    s.ada.lastBirthAt = T0 - GAME_DAY_MS / 2;
+    s.ada.lastBirthDay = -0.5;
     expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/too recently/);
     expect(birthProblem(s.game, T0 + GAME_DAY_MS, s.ada, s.bo)).toBeNull();
 
@@ -232,5 +238,203 @@ describe('calendar and new resources in existing worlds', () => {
     expect(system).toMatch(/It is Day 1 of Spring, Year 1, 12:00 \(day\)\. The band has 2 people\./);
     expect(system).toMatch(/Money: 7 shells/);
     expect(system).toMatch(/may start a family/);
+  });
+});
+
+function contextFor(game: Game, playerId: string, now: number) {
+  return buildCognitionContext(
+    {
+      world: game.world.serialize(),
+      map: game.worldMap,
+      playerId,
+      names: { 'p:0': 'Ada', 'p:1': 'Bo', 'p:2': 'Cy' },
+      identity: '',
+      plan: '',
+      scratchpad: [],
+    },
+    now,
+  );
+}
+
+describe('ageing and death', () => {
+  test('founders arrive as adults, children grow up, and elders emerge with age', () => {
+    const { game, ada } = familyScene();
+    tickLife(game, T0);
+    expect(ada.bornDay).toBe(-16);
+    expect(lifeStage(game, ada, T0)).toBe('adult');
+    ada.bornDay = -1;
+    expect(lifeStage(game, ada, T0)).toBe('child');
+    ada.bornDay = -ELDER_AGE_DAYS;
+    expect(lifeStage(game, ada, T0)).toBe('elder');
+    expect(ageOf(game, ada, T0 + 2 * GAME_DAY_MS)).toBe(ELDER_AGE_DAYS + 2);
+  });
+
+  test('children and elders cannot start families', () => {
+    const { game, ada, bo } = familyScene();
+    ada.bornDay = -1;
+    bo.bornDay = -16;
+    expect(birthProblem(game, T0, ada, bo)).toMatch(/adults in their prime/);
+    ada.bornDay = -ELDER_AGE_DAYS;
+    expect(birthProblem(game, T0, ada, bo)).toMatch(/adults in their prime/);
+  });
+
+  test('old age is fatal; belongings pass to a child, and the death is recorded', () => {
+    const { game, ada, bo, conversation } = familyScene();
+    const cy = addPerson(game, 2, 'Cy', openTileNear(game, 30, 30));
+    cy.parents = [ada.id, bo.id];
+    ada.inventory = { shells: 9, flint: 2 };
+    ada.bornDay = -lifespanDays(ada.id);
+    tickLife(game, T0);
+    expect(game.world.players.has(ada.id)).toBe(false);
+    expect([...game.world.agents.values()].some((a) => a.playerId === ada.id)).toBe(false);
+    // Her conversation with Bo ended with her.
+    expect(game.world.conversations.has(conversation.id)).toBe(false);
+    expect(cy.inventory).toEqual({ shells: 9, flint: 2 });
+    expect(game.pendingCivEvents.at(-1)).toMatchObject({
+      kind: 'died',
+      playerId: ada.id,
+      otherPlayerId: cy.id,
+      detail: expect.stringMatching(/^old age, aged \d+ days$/),
+    });
+    expect(game.pendingScratchpad.some((e) => e.playerId === cy.id && /inherited/.test(e.text))).toBe(true);
+  });
+
+  test('a full day of starvation is fatal, but recovering in time resets it', () => {
+    const { game, ada, bo } = familyScene();
+    addPerson(game, 2, 'Cy', openTileNear(game, 30, 30));
+    ada.energy = 0;
+    ada.hunger = 100;
+    tickLife(game, T0);
+    expect(ada.starvingSinceDay).toBeCloseTo(0);
+    ada.energy = 10; // ate something
+    tickLife(game, T0 + GAME_DAY_MS / 2);
+    expect(ada.starvingSinceDay).toBeUndefined();
+    bo.energy = 0;
+    bo.hunger = 100;
+    tickLife(game, T0 + GAME_DAY_MS / 2);
+    tickLife(game, T0 + 1.6 * GAME_DAY_MS);
+    expect(game.world.players.has(bo.id)).toBe(false);
+    expect(game.pendingCivEvents.at(-1)?.detail).toMatch(/^starvation/);
+  });
+
+  test('nobody dies if it would leave fewer than two people', () => {
+    const { game, ada } = familyScene();
+    ada.bornDay = -1000;
+    tickLife(game, T0);
+    expect(game.world.players.has(ada.id)).toBe(true);
+  });
+
+  test('elders teach half again as well', () => {
+    const { game, ada, bo } = familyScene();
+    ada.knownTech.add('pottery');
+    bo.knownTech.add('foraging');
+    game.handleInput(T0, 'teachTech', { playerId: ada.id, learnerId: bo.id, techId: 'pottery' });
+    const adult = bo.researchProgress.pottery;
+    delete bo.researchProgress.pottery;
+    ada.bornDay = -ELDER_AGE_DAYS;
+    game.handleInput(T0 + RESEARCH_COOLDOWN_MS, 'teachTech', { playerId: ada.id, learnerId: bo.id, techId: 'pottery' });
+    expect(bo.researchProgress.pottery).toBeCloseTo(adult * 1.5);
+  });
+});
+
+describe('game speed and history', () => {
+  test('changing the day length keeps the date and changes how fast days pass', () => {
+    const { game } = familyScene();
+    const later = T0 + 2 * GAME_DAY_MS;
+    expect(game.today(later)).toBeCloseTo(2);
+    game.handleInput(later, 'setDayLength', { minutes: 2 });
+    expect(game.today(later)).toBeCloseTo(2);
+    expect(game.today(later + 2 * 60_000)).toBeCloseTo(3);
+    expect(() => game.handleInput(later, 'setDayLength', { minutes: 5 })).toThrow(/2, 4, 8, 16/);
+  });
+
+  test('one history snapshot is recorded per game day', () => {
+    const { game, ada } = familyScene();
+    ada.inventory = { shells: 4 };
+    game.tick(T0);
+    game.tick(T0 + 1000);
+    expect(game.pendingCivHistory).toEqual([
+      expect.objectContaining({ day: 1, population: 2, shells: 4, structures: 1 }),
+    ]);
+    game.tick(T0 + GAME_DAY_MS);
+    expect(game.pendingCivHistory.map((h) => h.day)).toEqual([1, 2]);
+  });
+});
+
+describe('agent suggestions for fire and family', () => {
+  test('without a burning fire, those who know fire are steered to build or fetch for one', () => {
+    const { game, ada, fire } = familyScene();
+    game.world.structures.delete(fire.id);
+    ada.knownTech = new Set(['observation', 'foraging', 'fire']);
+    let ctx = contextFor(game, ada.id, T0);
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather' });
+    expect(ctx.suggestion?.why).toMatch(/needs a burning fire/);
+    ada.inventory = { wood: 4, stone: 3 };
+    ctx = contextFor(game, ada.id, T0);
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'build', structureType: 'campfire' });
+  });
+
+  test('a burnt-out fire nearby gets relit', () => {
+    const { game, ada, fire } = familyScene();
+    fire.fuelUntil = T0 - 1;
+    ada.knownTech = new Set(['observation', 'foraging', 'fire']);
+    ada.inventory = { wood: 2 };
+    ada.position = { x: fire.x, y: fire.y - 1 };
+    expect(contextFor(game, ada.id, T0).suggestion?.action).toEqual({ kind: 'tendFire', structureId: fire.id });
+  });
+
+  test('eligible adults by a burning fire are nudged to spend time together', () => {
+    const { game, ada, bo } = familyScene();
+    game.world.conversations.clear();
+    expect(contextFor(game, ada.id, T0).suggestion).toMatchObject({
+      action: { kind: 'talk', playerId: bo.id },
+      why: expect.stringMatching(/start a family/),
+    });
+  });
+
+  test('prompts carry age and life stage, and the worth of goods', () => {
+    const { game, ada } = familyScene();
+    ada.inventory = { shells: 2, flint: 3 };
+    ada.bornDay = -ELDER_AGE_DAYS;
+    const system = buildCognitionMessages(contextFor(game, ada.id, T0), [])[0].content as string;
+    expect(system).toMatch(/You are 40 days old \(elder\)\. As an elder/);
+    expect(system).toMatch(new RegExp(`Money: 2 shells; your goods are worth about ${3 * itemValue('flint')} shells`));
+  });
+});
+
+describe('repairing malformed decisions', () => {
+  const action = (text: string) => {
+    const r = parseDecision(text);
+    if (!r.ok) throw new Error(r.reason);
+    return r.decision.action;
+  };
+
+  test('handles the shapes smaller models produce', () => {
+    expect(action('{"action":"research","techId":"fire"}')).toEqual({ kind: 'research', techId: 'fire' });
+    expect(action('{"thought":"x","action":"research fire"}')).toEqual({ kind: 'research', techId: 'fire' });
+    expect(action('{"action":"craft(stone axe)"}')).toEqual({ kind: 'craft', recipeId: 'stone_axe' });
+    expect(action('{"action":{"type":"collect","target":"r:4","quantity":2}}')).toEqual({
+      kind: 'gather',
+      targetId: 'r:4',
+      quantity: 2,
+    });
+    expect(action('{"action":{"kind":"Walk","position":{"x":3,"y":9}}}')).toEqual({ kind: 'move', x: 3, y: 9 });
+    expect(action('{"action":{"kind":"talk","id":"p:2"}}')).toEqual({ kind: 'talk', playerId: 'p:2' });
+    expect(action('{"action":{"kind":"rest"}}')).toEqual({ kind: 'wait' });
+  });
+
+  test('still rejects nonsense with a reason', () => {
+    expect(parseDecision('{"action":"fly to the moon"}').ok).toBe(false);
+    expect(parseDecision('{"action":{"kind":"build","structureType":"campfire"}}').ok).toBe(false);
+  });
+});
+
+describe('prices', () => {
+  test('shells are the unit and crafted goods cost more than their inputs', () => {
+    expect(itemValue('shells')).toBe(1);
+    expect(itemValue('berries')).toBeGreaterThanOrEqual(1);
+    expect(itemValue('rope')).toBeGreaterThan(itemValue('fiber') * 3 - 1);
+    expect(itemValue('cart')).toBeGreaterThan(itemValue('wheel') * 2);
+    expect(goodsValue({ shells: 50, flint: 2 })).toBe(2 * itemValue('flint'));
   });
 });

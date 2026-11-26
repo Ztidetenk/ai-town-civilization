@@ -1458,3 +1458,47 @@ export function techDependsOn(tech: TechId, ancestor: TechId): boolean {
   if (tech === ancestor) return true;
   return TECHS[tech].prerequisites.some((p) => techDependsOn(p, ancestor));
 }
+
+// ---------------------------------------------------------------------------
+// Prices
+// ---------------------------------------------------------------------------
+
+let cachedValues: Map<ItemId, number> | undefined;
+
+/**
+ * A fair price for each item in shells, for trading. Raw materials cost roughly their
+ * gathering time; crafted goods cost their inputs plus half again for the labour and know-
+ * how. Shells are the unit, so a shell is worth exactly 1.
+ */
+export function itemValue(item: ItemId): number {
+  if (!cachedValues) {
+    const values = new Map<ItemId, number>([['shells', 1]]);
+    for (const r of RESOURCE_TYPE_IDS) {
+      const def = RESOURCE_TYPES[r];
+      if (!values.has(def.yields)) values.set(def.yields, Math.max(1, Math.round(def.gatherMs / 2000)));
+    }
+    // Recipes can depend on other crafted goods; iterate until every price settles.
+    for (let pass = 0; pass < RECIPE_IDS.length; pass++) {
+      for (const id of RECIPE_IDS) {
+        const recipe = RECIPES[id];
+        const inputs = Object.entries(recipe.inputs) as Array<[ItemId, number]>;
+        if (!inputs.every(([i]) => values.has(i))) continue;
+        const cost = inputs.reduce((sum, [i, q]) => sum + values.get(i)! * q, 0);
+        const price = Math.max(1, Math.round((cost * 1.5) / recipe.output.quantity));
+        const prev = values.get(recipe.output.item);
+        if (prev === undefined || price < prev) values.set(recipe.output.item, price);
+      }
+    }
+    cachedValues = values;
+  }
+  return cachedValues.get(item) ?? 1;
+}
+
+/** Total value of an inventory in shells, excluding the shells themselves. */
+export function goodsValue(inventory: Record<string, number>): number {
+  let total = 0;
+  for (const [item, qty] of Object.entries(inventory)) {
+    if (item !== 'shells' && isItemId(item) && qty > 0) total += itemValue(item) * qty;
+  }
+  return total;
+}

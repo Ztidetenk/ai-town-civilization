@@ -17,6 +17,7 @@ import {
   eraIndex,
 } from '../../data/techTree.ts';
 import { ServerGame } from '../hooks/serverGame.ts';
+import HistoryChart from './HistoryChart.tsx';
 import { CivEventDoc, TechStatus, describeEvent, techStatus } from '../civ/civUi.ts';
 
 // Town-level view: current era, the whole tech tree with each idea's status, and a
@@ -47,6 +48,7 @@ export default function CivilizationPanel({
 }) {
   const [selected, setSelected] = useState<TechId | undefined>();
   const events = useQuery(api.world.civEvents, { worldId }) as CivEventDoc[] | undefined;
+  const history = useQuery(api.world.civHistory, { worldId });
   const names = (id: string) => game.playerDescriptions.get(id as any)?.name ?? id;
   const era = game.world.civ.era;
   const statuses = new Map(TECH_IDS.map((t) => [t, techStatus(game.world, t, names)]));
@@ -125,6 +127,12 @@ export default function CivilizationPanel({
             {STATUS_LABEL[k]}
           </span>
         ))}
+      </div>
+
+      {/* History, one stat tile per measure */}
+      <h3 className="mt-6 font-display text-xl tracking-wide">The band over time</h3>
+      <div className="mt-2">
+        {history === undefined ? <p className="text-sm text-brown-300">Loading…</p> : <HistoryChart rows={history} />}
       </div>
 
       {/* Timeline */}

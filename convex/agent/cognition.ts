@@ -15,14 +15,23 @@ import {
   canGatherResource,
   canUseRecipe,
   eraIndex,
+  goodsValue,
   inventoryWeight,
+  isItemId,
   isTechId,
+  itemValue,
   missingItems,
   missingPrerequisites,
   ItemId,
 } from '../../data/techTree';
-import { formatDate, formatTime, gameDate } from '../../data/calendar';
+import { elapsedDays, formatDate, formatTime, gameDate } from '../../data/calendar';
 import {
+  ADULT_AGE_DAYS,
+  BIRTH_MAX_HUNGER,
+  BIRTH_MIN_ENERGY,
+  ELDER_AGE_DAYS,
+  FAMILY_FIRE_RADIUS,
+  FOUNDER_AGE_DAYS,
   MAX_ENERGY,
   MAX_POPULATION,
   MAX_PROMPT_ENTITIES,
@@ -81,6 +90,10 @@ export type CognitionContext = {
   /** e.g. "Day 3 of Spring, Year 1, 14:20 (day)" */
   date: string;
   shells: number;
+  /** Value of everything else carried, in shells. */
+  goodsWorth: number;
+  age: number;
+  stage: 'child' | 'adult' | 'elder';
   population: number;
   position: { x: number; y: number };
   energy: number;
@@ -266,13 +279,19 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
 
   const era = world.civ.era;
   const nextEraId = ERA_IDS[eraIndex(era) + 1];
-  const today = gameDate(world.civ.foundedAt ?? now, now);
+  const clock = world.civ.clock(now);
+  const today = gameDate(clock, now);
+  const days = elapsedDays(clock, now);
+  const age = Math.max(0, Math.floor(days - (player.bornDay ?? -FOUNDER_AGE_DAYS)));
   return {
     name: raw.names[player.id] ?? player.id,
     identity: raw.identity,
     plan: raw.plan,
     date: `${formatDate(today)}, ${formatTime(today)} (${today.phase})`,
     shells: player.inventory.shells ?? 0,
+    goodsWorth: goodsValue(player.inventory),
+    age,
+    stage: age < ADULT_AGE_DAYS ? 'child' : age >= ELDER_AGE_DAYS ? 'elder' : 'adult',
     population: world.players.size,
     position: { x: round1(player.position.x), y: round1(player.position.y) },
     energy: Math.round(player.energy),
@@ -292,6 +311,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     buildable,
     bottlenecks: townBottlenecks(world, player, now),
     suggestion: suggestNextStep({
+      today: days,
       world,
       player,
       known,
@@ -421,7 +441,14 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     '',
     `## Your state`,
     `It is ${ctx.date}. The band has ${ctx.population} people.`,
-    `Money: ${ctx.shells} shells.`,
+    `You are ${ctx.age} days old (${ctx.stage}).${
+      ctx.stage === 'elder'
+        ? ' As an elder, your lessons stick far better: teaching is your greatest gift.'
+        : ctx.stage === 'child'
+        ? ' As a child, learn from the adults around you.'
+        : ''
+    }`,
+    `Money: ${ctx.shells} shells; your goods are worth about ${ctx.goodsWorth} shells.`,
     `Position (${ctx.position.x}, ${ctx.position.y}). Energy ${ctx.energy}/${MAX_ENERGY}, hunger ${ctx.hunger}/100${ctx.wellFed ? ', well fed (thinking faster)' : ''}.`,
     `Carrying (${ctx.weight}/${ctx.capacity} weight): ${ctx.inventory}.`,
     `You understand: ${ctx.known.length > 0 ? ctx.known.join(', ') : 'nothing yet beyond instinct'}.`,
@@ -607,6 +634,7 @@ export function parseDecision(
   } catch (e: any) {
     return { ok: false, reason: `Your reply wasn't valid JSON (${e.message}). Reply with exactly one JSON object.` };
   }
+  json = repairDecision(json);
   // Be forgiving of a common slip: the action's fields at the top level.
   if (json && typeof json === 'object' && !('action' in json) && 'kind' in json) {
     json = { action: json };
@@ -671,7 +699,7 @@ export function researchConversationPrompt(
     researchProgress?: Record<string, number>;
     inventory?: Record<string, number>;
   },
-  other: { name: string; knownTech?: string[] },
+  other: { name: string; knownTech?: string[]; inventory?: Record<string, number> },
   publicKnowledge: string[],
   goalTechId: string | undefined,
 ): string[] {
@@ -692,6 +720,15 @@ export function researchConversationPrompt(
   if (canLearn.length > 0) lines.push(`${other.name} understands things you don't: ${fmt(canLearn)}; ask them to explain.`);
   if (sharedFrontier.length > 0) lines.push(`Ideas you could work out together: ${fmt(sharedFrontier)}.`);
   const goods = Object.entries(self.inventory ?? {}).filter(([, q]) => q > 0);
+  // Fair prices for whatever either of you carries, so trades are sensible.
+  const tradeable = [...new Set([...Object.keys(self.inventory ?? {}), ...Object.keys(other.inventory ?? {})])]
+    .filter((i): i is ItemId => i !== 'shells' && isItemId(i))
+    .slice(0, 8);
+  if (tradeable.length > 0) {
+    lines.push(
+      `Fair prices in shells: ${tradeable.map((i) => `${i} ${itemValue(i)}`).join(', ')}. Don't pay much more, or accept much less, than these.`,
+    );
+  }
   const shells = self.inventory?.shells ?? 0;
   lines.push(
     `You have ${shells} shells (the band's money)${
@@ -731,9 +768,10 @@ export function suggestNextStep(args: {
   craftable: string[];
   buildable: CognitionContext['buildable'];
   now: number;
+  today: number;
   ids: Set<string>;
 }): CognitionContext['suggestion'] {
-  const { world, player, known, goalId, frontier, people, craftable, buildable, now, ids } = args;
+  const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids } = args;
 
   // 1. Eat the most nourishing food carried when getting hungry.
   if (player.hunger >= 50 || player.energy <= 35) {
@@ -744,6 +782,14 @@ export function suggestNextStep(args: {
       return { action: { kind: 'eat', itemId: food }, why: 'you are getting hungry and carry food.' };
     }
   }
+
+  // 2. Grow the band: two well-fed adults by a burning fire who talk may start a family.
+  const family = familySuggestion(world, player, now, today);
+  if (family) return family;
+
+  // 3. Fire is the key to cooking and to families: build or relight one if nobody has.
+  const fire = fireSuggestion(world, player, known, buildable, now, ids);
+  if (fire) return fire;
 
   const candidates = [goalId, ...frontier.map((f) => f.id)].filter(
     (t, i, all): t is TechId =>
@@ -809,4 +855,171 @@ function nearestSource(world: World, player: Player, known: Set<TechId>, item: I
     if (!best || d < best.d) best = { id: n.id, x: n.x, y: n.y, d };
   }
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// Family and fire suggestions
+// ---------------------------------------------------------------------------
+
+function litFires(world: World, now: number) {
+  return [...world.structures.values()].filter((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now);
+}
+
+function canStartFamily(world: World, p: Player, today: number) {
+  const age = today - (p.bornDay ?? -FOUNDER_AGE_DAYS);
+  return (
+    [...world.agents.values()].some((a) => a.playerId === p.id) &&
+    age >= ADULT_AGE_DAYS &&
+    age < ELDER_AGE_DAYS &&
+    p.energy >= BIRTH_MIN_ENERGY &&
+    p.hunger <= BIRTH_MAX_HUNGER &&
+    (p.lastBirthDay === undefined || today >= p.lastBirthDay + 1)
+  );
+}
+
+function familySuggestion(
+  world: World,
+  player: Player,
+  now: number,
+  today: number,
+): CognitionContext['suggestion'] {
+  if (world.players.size >= MAX_POPULATION || !canStartFamily(world, player, today)) return undefined;
+  const fire = litFires(world, now).find((f) => distance(player.position, f) <= FAMILY_FIRE_RADIUS);
+  if (!fire) return undefined;
+  const busy = new Set<string>();
+  for (const c of world.conversations.values()) for (const id of c.participants.keys()) busy.add(id);
+  if (busy.has(player.id)) return undefined;
+  const partner = [...world.players.values()]
+    .filter((p) => p.id !== player.id && !busy.has(p.id) && canStartFamily(world, p, today))
+    .sort((a, b) => distance(a.position, player.position) - distance(b.position, player.position))[0];
+  if (!partner) return undefined;
+  return {
+    action: { kind: 'talk', playerId: partner.id },
+    why: 'you are both well fed and rested near a burning fire; spending time together may start a family and grow the band.',
+  };
+}
+
+function fireSuggestion(
+  world: World,
+  player: Player,
+  known: Set<TechId>,
+  buildable: CognitionContext['buildable'],
+  now: number,
+  ids: Set<string>,
+): CognitionContext['suggestion'] {
+  if (!known.has('fire') || litFires(world, now).length > 0) return undefined;
+  // Relight a burnt-out fire nearby rather than building a new one.
+  const cold = [...world.structures.values()]
+    .filter((s) => s.type === 'campfire')
+    .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
+  if (cold && distance(cold, player.position) <= 15) {
+    ids.add(cold.id);
+    if ((player.inventory.wood ?? 0) > 0) {
+      return distance(cold, player.position) <= STRUCTURES.campfire.useRadius
+        ? { action: { kind: 'tendFire', structureId: cold.id }, why: 'the campfire has gone out and you carry wood to relight it.' }
+        : { action: { kind: 'move', x: cold.x, y: cold.y + 1 }, why: 'the campfire has gone out; go and relight it with your wood.' };
+    }
+  } else {
+    const site = buildable.find((b) => b.type === 'campfire' && b.site);
+    if (site) {
+      return {
+        action: { kind: 'build', structureType: 'campfire', x: site.site!.x, y: site.site!.y },
+        why: 'nobody has a fire burning: a campfire lets the band cook and start families.',
+      };
+    }
+  }
+  // Fetch whatever the fire still needs: wood to relight, or wood and stone to build.
+  const needs = cold && distance(cold, player.position) <= 15 ? { wood: 1 } : STRUCTURES.campfire.cost;
+  for (const { item, missing } of missingItems(player.inventory, needs)) {
+    const node = nearestSource(world, player, known, item);
+    if (node) {
+      ids.add(node.id);
+      return {
+        action: { kind: 'gather', targetId: node.id, quantity: Math.min(5, missing) },
+        why: `the band needs a burning fire; it takes ${ITEMS[item].name.toLowerCase()}, and the nearest is at (${node.x}, ${node.y}).`,
+      };
+    }
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Repairing malformed decisions
+// ---------------------------------------------------------------------------
+
+const KIND_SYNONYMS: Record<string, string> = {
+  gather: 'gather', collect: 'gather', harvest: 'gather', pick: 'gather', forage: 'gather',
+  craft: 'craft', make: 'craft', create: 'craft',
+  build: 'build', construct: 'build',
+  research: 'research', study: 'research', think: 'research', investigate: 'research', experiment: 'research',
+  eat: 'eat', consume: 'eat',
+  tendfire: 'tendFire', tend: 'tendFire', refuel: 'tendFire', feedfire: 'tendFire',
+  store: 'store', deposit: 'store',
+  talk: 'talk', speak: 'talk', chat: 'talk', converse: 'talk',
+  move: 'move', walk: 'move', go: 'move', travel: 'move',
+  wait: 'wait', idle: 'wait', rest: 'wait', sleep: 'wait',
+};
+
+// The one id-like field each single-argument action needs.
+const MAIN_FIELD: Record<string, string> = {
+  gather: 'targetId',
+  craft: 'recipeId',
+  research: 'techId',
+  eat: 'itemId',
+  talk: 'playerId',
+  tendFire: 'structureId',
+  build: 'structureType',
+};
+
+const DECISION_KEYS = new Set(['thought', 'hypothesis', 'goalTechId', 'action']);
+
+function normalizeKind(kind: unknown): unknown {
+  if (typeof kind !== 'string') return kind;
+  const key = kind.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  return KIND_SYNONYMS[key] ?? kind.trim();
+}
+
+/**
+ * Fixes the shapes smaller models commonly produce instead of the documented one:
+ * `"action": "research"` with fields at the top level, `"action": "research fire"`,
+ * `{"type": "gather", ...}`, synonyms like "collect" or "walk", coordinates nested under
+ * `position`, and a generic `id` in place of the specific field. Anything still wrong is
+ * left for the schema to reject with a reason.
+ */
+export function repairDecision(json: unknown): unknown {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const decision = { ...(json as Record<string, unknown>) };
+  let action = decision.action;
+  if (typeof action === 'string') {
+    const [word, ...rest] = action.trim().split(/[\s:(),]+/).filter(Boolean);
+    const fromTop = Object.fromEntries(Object.entries(decision).filter(([k]) => !DECISION_KEYS.has(k)));
+    const repaired: Record<string, unknown> = { ...fromTop, kind: normalizeKind(word) };
+    const field = MAIN_FIELD[repaired.kind as string];
+    if (field && repaired[field] === undefined && rest.length > 0) repaired[field] = rest.join('_');
+    for (const k of Object.keys(fromTop)) delete decision[k];
+    action = repaired;
+  }
+  if (action && typeof action === 'object' && !Array.isArray(action)) {
+    const a = { ...(action as Record<string, unknown>) };
+    if (a.kind === undefined) a.kind = a.type ?? a.name ?? a.action;
+    a.kind = normalizeKind(a.kind);
+    for (const k of ['type', 'name', 'action']) if (k !== 'kind') delete a[k];
+    const nested = (a.position ?? a.target ?? a.location) as { x?: unknown; y?: unknown } | undefined;
+    if (nested && typeof nested === 'object' && a.x === undefined) {
+      a.x = nested.x;
+      a.y = nested.y;
+    }
+    delete a.position;
+    delete a.location;
+    if (typeof a.target === 'object') delete a.target;
+    const field = MAIN_FIELD[a.kind as string];
+    if (field && a[field] === undefined) {
+      const generic = a.id ?? a.target ?? a.item ?? a.tech ?? a.recipe ?? a.player;
+      if (typeof generic === 'string') a[field] = generic;
+    }
+    for (const k of ['id', 'item', 'tech', 'recipe', 'player']) if (k !== field) delete a[k];
+    if (typeof a.target === 'string' && field !== 'target') delete a.target;
+    decision.action = a;
+  }
+  return decision;
 }

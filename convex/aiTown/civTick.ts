@@ -24,6 +24,7 @@ import {
   structureReach,
 } from './civActions';
 import { ActionResult, energyFactor, inReach, knownTechs } from './civRules';
+import { tickLife } from './civFamily';
 import type { Game } from './game';
 import { parseGameId } from './ids';
 import type { Player } from './player';
@@ -57,6 +58,27 @@ export function tickCivilization(game: Game, now: number) {
     if (dt > 0) tickNeeds(game, player, dt);
     tickTask(game, now, player);
   }
+  tickLife(game, now);
+  recordDailySnapshot(game, now);
+}
+
+/** Records population, ideas, money and buildings once per game day for the history chart. */
+function recordDailySnapshot(game: Game, now: number) {
+  const day = Math.floor(game.today(now)) + 1;
+  const civ = game.world.civ;
+  if (civ.lastSnapshotDay !== undefined && civ.lastSnapshotDay >= day) return;
+  civ.lastSnapshotDay = day;
+  let shells = 0;
+  for (const p of game.world.players.values()) shells += p.inventory.shells ?? 0;
+  for (const s of game.world.structures.values()) shells += s.contents?.shells ?? 0;
+  game.recordCivHistory({
+    day,
+    population: game.world.players.size,
+    techs: civ.discovered.size,
+    shells,
+    structures: game.world.structures.size,
+    time: now,
+  });
 }
 
 function isWorking(player: Player) {

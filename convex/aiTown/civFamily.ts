@@ -1,29 +1,46 @@
 import { characters } from '../../data/characters';
-import { formatDate, gameDate, GAME_DAY_MS } from '../../data/calendar';
+import { dateFromDays, formatDate } from '../../data/calendar';
 import { isTechId } from '../../data/techTree';
 import {
+  ADULT_AGE_DAYS,
   BIRTH_CHANCE,
   BIRTH_ENERGY_COST,
   BIRTH_HUNGER_COST,
   BIRTH_MAX_HUNGER,
   BIRTH_MIN_ENERGY,
+  ELDER_AGE_DAYS,
   FAMILY_FIRE_RADIUS,
+  FOUNDER_AGE_DAYS,
+  LIFESPAN_MIN_DAYS,
+  LIFESPAN_SPREAD_DAYS,
+  MAX_HUNGER,
   MAX_POPULATION,
+  MIN_SURVIVORS,
+  STARVATION_DEATH_DAYS,
 } from '../constants';
 import { distance } from '../util/geometry';
 import { Agent } from './agent';
 import { AgentDescription } from './agentDescription';
 import type { Conversation } from './conversation';
 import type { Game } from './game';
+import { GameId } from './ids';
 import { blocked } from './movement';
 import { Player } from './player';
 import { PlayerDescription } from './playerDescription';
 
-// Population growth. When two well-fed, rested adults finish a real conversation near a
-// burning campfire, they may have a child. The child joins the band as a new agent with
-// its own character sprite and name, and grows up knowing the ideas both parents share,
-// so knowledge passes down the generations. Growth stops at MAX_POPULATION, since every
-// person is another LLM-driven agent.
+// The band's life cycle.
+//
+// Births: when two well-fed, rested adults finish a real conversation near a burning
+// campfire, they may have a child. The child joins the band as a new agent with its own
+// character sprite and name, and grows up knowing the ideas both parents share.
+//
+// Ageing and death: everyone ages in game days. Children can't start families, elders
+// teach more effectively, and each person has a natural lifespan. People also die if they
+// starve for a full game day. The dead leave their belongings to a child (or the nearest
+// person), and any knowledge they never taught is lost with them.
+//
+// Population stays between MIN_SURVIVORS and MAX_POPULATION, since every person is another
+// LLM-driven agent and an empty world would stop the simulation.
 
 const CHILD_NAMES = ['Ash', 'Wren', 'Flint', 'Moss', 'Reed', 'Fern', 'Ember', 'Rook', 'Sage', 'Brook', 'Hazel', 'Clay'];
 
@@ -35,20 +52,49 @@ const CHILD_TRAITS = [
   'warm and talkative, quick to share whatever they learn',
 ];
 
-/** Game time a parent must wait between children. */
-export const BIRTH_COOLDOWN_MS = GAME_DAY_MS;
+export type LifeStage = 'child' | 'adult' | 'elder';
+
+/** Whether a player is one of the band's agents (humans don't age, breed or die). */
+export function isBandMember(game: Game, player: Player) {
+  return [...game.world.agents.values()].some((a) => a.playerId === player.id);
+}
+
+export function ageOf(game: Game, player: Player, now: number): number {
+  return Math.max(0, Math.floor(game.today(now) - (player.bornDay ?? -FOUNDER_AGE_DAYS)));
+}
+
+export function lifeStage(game: Game, player: Player, now: number): LifeStage {
+  const age = ageOf(game, player, now);
+  if (age < ADULT_AGE_DAYS) return 'child';
+  if (age >= ELDER_AGE_DAYS) return 'elder';
+  return 'adult';
+}
+
+/** A stable per-person lifespan, so everyone doesn't die on the same day. */
+export function lifespanDays(playerId: string): number {
+  let h = 0;
+  for (const ch of playerId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return LIFESPAN_MIN_DAYS + (h % (LIFESPAN_SPREAD_DAYS + 1));
+}
+
+// ---------------------------------------------------------------------------
+// Births
+// ---------------------------------------------------------------------------
 
 /** Why these two can't have a child right now, or null if they could. */
 export function birthProblem(game: Game, now: number, a: Player, b: Player): string | null {
   if (game.world.players.size >= MAX_POPULATION) {
     return `The band is at its limit of ${MAX_POPULATION} people.`;
   }
-  const agents = [...game.world.agents.values()];
-  if (![a, b].every((p) => agents.some((ag) => ag.playerId === p.id))) {
+  if (![a, b].every((p) => isBandMember(game, p))) {
     return 'Only members of the band can start a family.';
   }
+  const today = game.today(now);
   for (const p of [a, b]) {
-    if (p.lastBirthAt !== undefined && now < p.lastBirthAt + BIRTH_COOLDOWN_MS) {
+    if (lifeStage(game, p, now) !== 'adult') {
+      return 'Only adults in their prime can start a family.';
+    }
+    if (p.lastBirthDay !== undefined && today < p.lastBirthDay + 1) {
       return 'One of you had a child too recently.';
     }
     if (p.energy < BIRTH_MIN_ENERGY || p.hunger > BIRTH_MAX_HUNGER) {
@@ -85,8 +131,10 @@ export function considerBirth(
 
 export function bearChild(game: Game, now: number, a: Player, b: Player, rng: () => number = Math.random) {
   const names = new Set([...game.playerDescriptions.values()].map((d) => d.name));
-  const name = CHILD_NAMES.find((n) => !names.has(n)) ?? `Child ${game.world.players.size + 1}`;
-  const usedSprites = new Set([...game.playerDescriptions.values()].map((d) => d.character));
+  const name = CHILD_NAMES.find((n) => !names.has(n)) ?? `Child ${game.world.nextId}`;
+  const usedSprites = new Set(
+    [...game.world.players.keys()].map((id) => game.playerDescriptions.get(id)?.character),
+  );
   const freeSprites = characters.filter((c) => !usedSprites.has(c.name));
   const pool = freeSprites.length > 0 ? freeSprites : characters;
   const character = pool[Math.floor(rng() * pool.length)].name;
@@ -97,9 +145,10 @@ export function bearChild(game: Game, now: number, a: Player, b: Player, rng: ()
     return undefined;
   }
 
+  const today = game.today(now);
   const nameA = game.playerDescriptions.get(a.id)?.name ?? a.id;
   const nameB = game.playerDescriptions.get(b.id)?.name ?? b.id;
-  const born = formatDate(gameDate(game.world.civ.foundedAt ?? now, now));
+  const born = formatDate(dateFromDays(today));
   const trait = CHILD_TRAITS[Math.floor(rng() * CHILD_TRAITS.length)];
   // Children grow up knowing what both parents personally understand.
   const inherited = [...a.knownTech].filter((t) => isTechId(t) && b.knownTech.has(t));
@@ -114,7 +163,8 @@ export function bearChild(game: Game, now: number, a: Player, b: Player, rng: ()
       facing: { dx: 0, dy: 1 },
       speed: 0,
       knownTech: inherited,
-      bornAt: now,
+      bornDay: today,
+      parents: [a.id, b.id],
     }),
   );
   const identity = `${name} was born on ${born} to ${nameA} and ${nameB}, and is ${trait}.`;
@@ -135,9 +185,9 @@ export function bearChild(game: Game, now: number, a: Player, b: Player, rng: ()
   game.descriptionsModified = true;
 
   for (const parent of [a, b]) {
-    parent.lastBirthAt = now;
+    parent.lastBirthDay = today;
     parent.energy = Math.max(0, parent.energy - BIRTH_ENERGY_COST);
-    parent.hunger = Math.min(100, parent.hunger + BIRTH_HUNGER_COST);
+    parent.hunger = Math.min(MAX_HUNGER, parent.hunger + BIRTH_HUNGER_COST);
     game.logOutcome(parent.id, {
       kind: 'success',
       action: 'family',
@@ -163,3 +213,71 @@ function spawnNear(game: Game, now: number, parent: Player) {
   return undefined;
 }
 
+// ---------------------------------------------------------------------------
+// Ageing and death
+// ---------------------------------------------------------------------------
+
+/** Advances ageing, starvation and natural death for the band. Runs every tick. */
+export function tickLife(game: Game, now: number) {
+  const today = game.today(now);
+  for (const player of [...game.world.players.values()]) {
+    if (!isBandMember(game, player)) continue;
+    // Founders (and people from worlds created before ageing) arrive as young adults.
+    player.bornDay ??= today - FOUNDER_AGE_DAYS;
+
+    const starving = player.energy <= 0 && player.hunger >= MAX_HUNGER;
+    if (!starving) {
+      delete player.starvingSinceDay;
+    } else {
+      player.starvingSinceDay ??= today;
+    }
+
+    let cause: string | undefined;
+    if (today - player.bornDay >= lifespanDays(player.id)) {
+      cause = 'old age';
+    } else if (
+      player.starvingSinceDay !== undefined &&
+      today - player.starvingSinceDay >= STARVATION_DEATH_DAYS
+    ) {
+      cause = 'starvation';
+    }
+    if (cause && game.world.players.size > MIN_SURVIVORS) {
+      die(game, now, player, cause);
+    }
+  }
+}
+
+/** Removes a person from the band, passing their belongings to an heir. */
+export function die(game: Game, now: number, player: Player, cause: string) {
+  const living = [...game.world.players.values()].filter(
+    (p) => p.id !== player.id && isBandMember(game, p),
+  );
+  const heir =
+    living.find((p) => p.parents?.includes(player.id)) ??
+    living.sort((x, y) => distance(x.position, player.position) - distance(y.position, player.position))[0];
+  const estate = Object.entries(player.inventory).filter(([, q]) => q > 0);
+  if (heir && estate.length > 0) {
+    // Inheritance ignores carry limits; the heir can store or use things afterwards.
+    for (const [item, qty] of estate) heir.inventory[item] = (heir.inventory[item] ?? 0) + qty;
+    const name = game.playerDescriptions.get(player.id)?.name ?? 'Someone';
+    game.logOutcome(heir.id, {
+      kind: 'observation',
+      action: 'inherit',
+      text: `${name} died of ${cause}. You inherited their belongings.`,
+    });
+  }
+  const age = ageOf(game, player, now);
+  // `leave` ends any conversation and removes the player; the agent goes with them. Both
+  // are archived by saveWorld.
+  player.leave(game, now);
+  for (const [agentId, agent] of game.world.agents.entries()) {
+    if (agent.playerId === player.id) game.world.agents.delete(agentId as GameId<'agents'>);
+  }
+  game.recordCivEvent({
+    kind: 'died',
+    playerId: player.id,
+    otherPlayerId: heir?.id,
+    detail: `${cause}, aged ${age} days`,
+    time: now,
+  });
+}

@@ -1,18 +1,33 @@
 /**
  * The in-game calendar. Game time runs faster than real time: one game day passes every
- * GAME_DAY_MS of engine time. A year is four seasons of seven days, and the world's first
- * day starts at dawn (06:00) on Day 1 of Spring, Year 1.
+ * `dayLengthMs` of engine time (8 real minutes by default, adjustable from the UI). A year
+ * is four seasons of seven days, and the world's first day starts at dawn (06:00) on Day 1
+ * of Spring, Year 1.
+ *
+ * Changing the day length "re-anchors" the clock at the current moment, so the date never
+ * jumps: days elapsed = anchorDay + (now - anchorTime) / dayLengthMs. Ages and cooldowns
+ * are stored in game days (not engine timestamps) so they stay correct at any speed.
  *
  * Pure functions only, shared by the engine, agent prompts and the UI.
  */
 
 export const GAME_DAY_MS = 8 * 60_000;
+/** Day lengths (in real minutes) offered by the speed control. */
+export const DAY_LENGTH_OPTIONS_MIN = [2, 4, 8, 16] as const;
 export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'] as const;
 export type Season = (typeof SEASONS)[number];
 export const DAYS_PER_SEASON = 7;
 export const DAYS_PER_YEAR = DAYS_PER_SEASON * SEASONS.length;
 // The world begins at 06:00 rather than midnight.
 const START_HOUR = 6;
+
+/** The calendar state a world stores. */
+export type Clock = {
+  foundedAt: number;
+  dayLengthMs?: number;
+  anchorTime?: number;
+  anchorDay?: number;
+};
 
 export type Phase = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -28,12 +43,36 @@ export type GameDate = {
   phase: Phase;
 };
 
-export function gameDate(foundedAt: number, now: number): GameDate {
-  const elapsedDays = Math.max(0, now - foundedAt) / GAME_DAY_MS + START_HOUR / 24;
-  const dayIndex = Math.floor(elapsedDays);
-  const minutesOfDay = Math.floor((elapsedDays - dayIndex) * 24 * 60);
+export function dayLength(clock: Clock): number {
+  return clock.dayLengthMs ?? GAME_DAY_MS;
+}
+
+/** Game days elapsed since the founding (Day 1, 06:00), as a fraction. */
+export function elapsedDays(clock: Clock, now: number): number {
+  const days =
+    clock.anchorTime !== undefined && clock.anchorDay !== undefined
+      ? clock.anchorDay + (now - clock.anchorTime) / dayLength(clock)
+      : (now - clock.foundedAt) / dayLength(clock);
+  return Math.max(0, days);
+}
+
+/** A new clock running at `dayLengthMs` from `now`, without moving the current date. */
+export function retime(clock: Clock, now: number, dayLengthMs: number): Clock {
+  return {
+    foundedAt: clock.foundedAt,
+    dayLengthMs,
+    anchorTime: now,
+    anchorDay: elapsedDays(clock, now),
+  };
+}
+
+/** The calendar date for a number of elapsed game days (may be negative for founders). */
+export function dateFromDays(days: number): GameDate {
+  const total = days + START_HOUR / 24;
+  const dayIndex = Math.floor(total);
+  const minutesOfDay = Math.floor((total - dayIndex) * 24 * 60);
   const hour = Math.floor(minutesOfDay / 60);
-  const dayOfYear = dayIndex % DAYS_PER_YEAR;
+  const dayOfYear = ((dayIndex % DAYS_PER_YEAR) + DAYS_PER_YEAR) % DAYS_PER_YEAR;
   return {
     day: dayIndex + 1,
     year: Math.floor(dayIndex / DAYS_PER_YEAR) + 1,
@@ -45,6 +84,10 @@ export function gameDate(foundedAt: number, now: number): GameDate {
   };
 }
 
+export function gameDate(clock: Clock, now: number): GameDate {
+  return dateFromDays(elapsedDays(clock, now));
+}
+
 export function phaseOf(hour: number): Phase {
   if (hour >= 5 && hour < 7) return 'dawn';
   if (hour >= 7 && hour < 18) return 'day';
@@ -54,8 +97,9 @@ export function phaseOf(hour: number): Phase {
 
 export const PHASE_ICON: Record<Phase, string> = { dawn: '🌅', day: '☀️', dusk: '🌇', night: '🌙' };
 
-/** e.g. "Day 3 of Spring, Year 1" */
+/** e.g. "Day 3 of Spring, Year 1" (years before the founding read as "before Year 1"). */
 export function formatDate(d: GameDate): string {
+  if (d.year < 1) return `${d.season}, ${1 - d.year} year${d.year === 0 ? '' : 's'} before Year 1`;
   return `Day ${d.dayOfSeason} of ${d.season}, Year ${d.year}`;
 }
 
@@ -73,7 +117,7 @@ export function darkness(d: GameDate): number {
   return 0.45;
 }
 
-/** Whole game days between two engine times. */
-export function ageInDays(bornAt: number, now: number): number {
-  return Math.max(0, Math.floor((now - bornAt) / GAME_DAY_MS));
+/** Whole game days of age, from a birth day and today's elapsed days. */
+export function ageInDays(bornDay: number, today: number): number {
+  return Math.max(0, Math.floor(today - bornDay));
 }
