@@ -31,7 +31,12 @@ import {
 } from '../agent/cognition';
 import * as embeddingsCache from '../agent/embeddingsCache';
 import * as memory from '../agent/memory';
-import { chatCompletion } from '../util/llm';
+import { chatCompletion, getLLMConfig } from '../util/llm';
+
+function jsonModeEnabled() {
+  if (process.env.LLM_JSON_MODE === 'false') return false;
+  return ['ollama', 'openai'].includes(getLLMConfig().provider);
+}
 import { MAX_PROMPT_MEMORIES, SCRATCHPAD_SIZE } from '../constants';
 
 export const agentRememberConversation = internalAction({
@@ -431,6 +436,9 @@ export const agentThink = internalAction({
         messages: buildCognitionMessages(context, memories),
         // Room for the JSON plus a short thought; 350 cut llama3.1 off mid-object.
         max_tokens: 500,
+        // Ask the server to constrain output to JSON where it supports that (Ollama and
+        // OpenAI). Set LLM_JSON_MODE=false to turn it off for other providers.
+        ...(jsonModeEnabled() ? { response_format: { type: 'json_object' as const } } : {}),
         temperature: 0.4,
       });
       const parsed = parseDecision(content);

@@ -16,6 +16,8 @@ export const GAME_DAY_MS = 8 * 60_000;
 export const DAY_LENGTH_OPTIONS_MIN = [2, 4, 8, 16] as const;
 export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'] as const;
 export type Season = (typeof SEASONS)[number];
+/** How fast wild plants and farms regrow in each season (1 = normal). */
+export const SEASON_GROWTH: Record<Season, number> = { Spring: 1.25, Summer: 1.5, Autumn: 1, Winter: 0.2 };
 export const DAYS_PER_SEASON = 7;
 export const DAYS_PER_YEAR = DAYS_PER_SEASON * SEASONS.length;
 // The world begins at 06:00 rather than midnight.

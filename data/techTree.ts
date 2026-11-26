@@ -131,6 +131,7 @@ export const STRUCTURE_TYPE_IDS = [
   'library',
   'furnace',
   'observatory',
+  'market',
 ] as const;
 export type StructureTypeId = (typeof STRUCTURE_TYPE_IDS)[number];
 
@@ -185,6 +186,7 @@ export const TECH_IDS = [
   'food_storage',
   'baking',
   'writing',
+  'markets',
   // metallurgy
   'mining',
   'charcoal_making',
@@ -468,6 +470,8 @@ export type StructureDef = {
    * knowledge that all agents learn.
    */
   broadcastsKnowledge?: boolean;
+  /** People can post goods for sale here and buy them with shells. */
+  market?: boolean;
 };
 
 export const STRUCTURES: Record<StructureTypeId, StructureDef> = {
@@ -566,6 +570,16 @@ export const STRUCTURES: Record<StructureTypeId, StructureDef> = {
     buildMs: 40000,
     blocksMovement: true,
     useRadius: 2,
+  },
+  market: {
+    name: 'Market',
+    emoji: '🏪',
+    description: 'A trading ground where anyone can leave goods for sale and buy with shells.',
+    cost: { wood: 6, stone: 4 },
+    buildMs: 15000,
+    blocksMovement: true,
+    useRadius: 2,
+    market: true,
   },
 };
 
@@ -1007,6 +1021,16 @@ export const TECHS: Record<TechId, TechDef> = {
       { kind: 'recipe', recipe: 'clay_tablet' },
       { kind: 'modifier', stat: 'teachSpeed', multiplier: 1.5 },
     ],
+  },
+  markets: {
+    name: 'Markets',
+    era: 'agriculture',
+    description: 'A fixed place and time where anyone can leave goods for sale at a price in shells.',
+    insight: 'Trading only with whoever you happen to meet is slow; a shared market lets surplus find whoever needs it.',
+    prerequisites: ['oral_tradition', 'pottery'],
+    requiredResources: { shells: 5 },
+    requiredCognitiveProgress: 120,
+    unlocks: [{ kind: 'structure', structure: 'market' }],
   },
 
   // --- Metallurgy & Advanced Science -------------------------------------------
@@ -1502,3 +1526,10 @@ export function goodsValue(inventory: Record<string, number>): number {
   }
   return total;
 }
+
+/** Wild plants whose regrowth follows the seasons (data/calendar.ts SEASON_GROWTH). */
+export const SEASONAL_RESOURCES: ReadonlySet<ResourceTypeId> = new Set<ResourceTypeId>([
+  'berry_bush',
+  'wild_grain',
+  'reed_bed',
+]);

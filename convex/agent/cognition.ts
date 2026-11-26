@@ -110,6 +110,8 @@ export type CognitionContext = {
   entities: Entity[];
   people: Array<{ id: string; name: string; distance: number; free: boolean; canTeachYou: string[]; couldLearn: string[] }>;
   craftable: string[];
+  /** The nearest market's offers, if there's one within reach of a walk. */
+  market?: { id: string; x: number; y: number; distance: number; offers: string[] };
   /** A computed hint at a sensible next action; the model may choose otherwise. */
   suggestion?: { action: CivAction; why: string };
   buildable: Array<{ type: string; name: string; site?: { x: number; y: number } }>;
@@ -310,6 +312,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     craftable,
     buildable,
     bottlenecks: townBottlenecks(world, player, now),
+    market: marketView(world, player, raw.names, ids),
     suggestion: suggestNextStep({
       today: days,
       world,
@@ -388,6 +391,14 @@ export function townBottlenecks(world: World, player: Player, now: number): stri
   if (fragile.length > 0) {
     out.push(`Only one person knows ${fragile.slice(0, 3).map((t) => TECHS[t].name).join(', ')}; teaching spreads it.`);
   }
+  const date = gameDate(world.civ.clock(now), now);
+  if (date.season === 'Winter' || (date.season === 'Autumn' && date.dayOfSeason >= 5)) {
+    out.push(
+      date.season === 'Winter'
+        ? 'It is winter: wild plants barely regrow, so stored food, farms and a fire matter most.'
+        : `Winter starts in ${8 - date.dayOfSeason} days and wild food will barely regrow: gather and store food now.`,
+    );
+  }
   const hasFire = [...world.structures.values()].some((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now);
   if (hasFire && world.players.size < MAX_POPULATION && out.length < 3) {
     out.push(
@@ -427,6 +438,8 @@ Actions (use ids exactly as listed above):
  {"kind":"tendFire","structureId":"s:3"}
  {"kind":"store","structureId":"s:4","direction":"deposit","itemId":"wood","quantity":4}
  {"kind":"talk","playerId":"p:2"}   (start a conversation to teach, learn, or research together)
+ {"kind":"sell","structureId":"s:5","itemId":"flint","quantity":2,"price":5}   (at a market)
+ {"kind":"buy","structureId":"s:5","offerId":3}   (at a market)
  {"kind":"move","x":10,"y":7}
  {"kind":"wait"}`;
 
@@ -509,6 +522,15 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     }`,
   );
 
+  if (ctx.market) {
+    lines.push('', `## Market ${ctx.market.id} at (${ctx.market.x}, ${ctx.market.y}), ${ctx.market.distance} away`);
+    if (ctx.market.offers.length === 0) lines.push('- Nothing for sale yet.');
+    for (const o of ctx.market.offers) lines.push(`- ${o}`);
+    lines.push(
+      `Sell with {"kind":"sell","structureId":"${ctx.market.id}","itemId":"flint","quantity":2,"price":5}; buy with {"kind":"buy","structureId":"${ctx.market.id}","offerId":3}. You must be at the market.`,
+    );
+  }
+
   if (ctx.scratchpad.length > 0) {
     lines.push('', `## What happened recently (newest first; learn from failures, don't repeat them)`);
     for (const s of ctx.scratchpad) lines.push(`- [${s.kind}] ${s.action}: ${s.text}`);
@@ -555,6 +577,14 @@ export const thinkActionSchema = z.discriminatedUnion('kind', [
     quantity: int.min(1).max(100),
   }),
   z.object({ kind: z.literal('talk'), playerId: id }),
+  z.object({
+    kind: z.literal('sell'),
+    structureId: id,
+    itemId: id,
+    quantity: int.min(1).max(100),
+    price: int.min(1).max(999),
+  }),
+  z.object({ kind: z.literal('buy'), structureId: id, offerId: int.min(1) }),
   z.object({ kind: z.literal('move'), x: int.min(0).max(1000), y: int.min(0).max(1000) }),
   z.object({ kind: z.literal('wait') }),
 ]);
@@ -791,6 +821,23 @@ export function suggestNextStep(args: {
   const fire = fireSuggestion(world, player, known, buildable, now, ids);
   if (fire) return fire;
 
+  // 4. Spread knowledge: learning from someone is far faster than re-inventing, and an idea
+  // held by one person dies with them.
+  const teacher = people.find((p) => p.free && p.canTeachYou.length > 0);
+  if (teacher) {
+    return {
+      action: { kind: 'talk', playerId: teacher.id },
+      why: `${teacher.name} understands ${teacher.canTeachYou[0]}, which you don't; talking is far faster than working it out alone.`,
+    };
+  }
+  const pupil = people.find((p) => p.free && p.couldLearn.length > 0);
+  if (pupil && (pupil.couldLearn.length >= 2 || player.knownTech.size >= 3)) {
+    return {
+      action: { kind: 'talk', playerId: pupil.id },
+      why: `${pupil.name} doesn't yet understand ${pupil.couldLearn[0]}; teach them so the idea isn't lost if something happens to you.`,
+    };
+  }
+
   const candidates = [goalId, ...frontier.map((f) => f.id)].filter(
     (t, i, all): t is TechId =>
       !!t && !known.has(t) && all.indexOf(t) === i && missingPrerequisites(t, known).length === 0,
@@ -834,14 +881,6 @@ export function suggestNextStep(args: {
   if (craftable.length > 0) {
     const recipe = RECIPES[craftable[0] as keyof typeof RECIPES];
     return { action: { kind: 'craft', recipeId: craftable[0] }, why: `you have everything to ${recipe.name.toLowerCase()}.` };
-  }
-  // 5. Learn from someone who knows more.
-  const teacher = people.find((p) => p.free && p.canTeachYou.length > 0);
-  if (teacher) {
-    return {
-      action: { kind: 'talk', playerId: teacher.id },
-      why: `${teacher.name} could teach you ${teacher.canTeachYou[0]}.`,
-    };
   }
   return undefined;
 }
@@ -1022,4 +1061,39 @@ export function repairDecision(json: unknown): unknown {
     decision.action = a;
   }
   return decision;
+}
+
+// ---------------------------------------------------------------------------
+// Market view
+// ---------------------------------------------------------------------------
+
+const MARKET_VIEW_RANGE = 30;
+const MAX_OFFERS_IN_PROMPT = 6;
+
+function marketView(
+  world: World,
+  player: Player,
+  names: Record<string, string>,
+  ids: Set<string>,
+): CognitionContext['market'] {
+  const market = [...world.structures.values()]
+    .filter((s) => STRUCTURES[s.type].market)
+    .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
+  if (!market || distance(market, player.position) > MARKET_VIEW_RANGE) return undefined;
+  ids.add(market.id);
+  const offers = (market.offers ?? []).slice(0, MAX_OFFERS_IN_PROMPT).map((o) => {
+    const item = isItemId(o.itemId) ? o.itemId : undefined;
+    const fair = item ? itemValue(item) * o.quantity : undefined;
+    const seller = o.sellerId === player.id ? 'you (buy it to take it back)' : names[o.sellerId] ?? o.sellerId;
+    return `offer ${o.id}: ${o.quantity} ${item ? ITEMS[item].name.toLowerCase() : o.itemId} for ${o.price} shells${
+      fair !== undefined ? ` (fair price ~${fair})` : ''
+    } from ${seller}`;
+  });
+  return {
+    id: market.id,
+    x: market.x,
+    y: market.y,
+    distance: Math.round(distance(market, player.position) * 10) / 10,
+    offers,
+  };
 }

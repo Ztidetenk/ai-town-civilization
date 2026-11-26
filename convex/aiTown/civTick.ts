@@ -2,6 +2,7 @@ import {
   ITEMS,
   RECIPES,
   STRUCTURES,
+  SEASONAL_RESOURCES,
   isRecipeId,
   isStructureTypeId,
   techMultiplier,
@@ -25,6 +26,7 @@ import {
 } from './civActions';
 import { ActionResult, energyFactor, inReach, knownTechs } from './civRules';
 import { tickLife } from './civFamily';
+import { SEASON_GROWTH, gameDate } from '../../data/calendar';
 import type { Game } from './game';
 import { parseGameId } from './ids';
 import type { Player } from './player';
@@ -41,15 +43,17 @@ export function tickCivilization(game: Game, now: number) {
   game.world.civ.foundedAt ??= now;
 
   if (dt > 0) {
+    // Wild plants and farms follow the seasons; wood, stone and ore don't.
+    const growth = SEASON_GROWTH[gameDate(game.world.civ.clock(now), now).season];
     for (const node of game.world.resourceNodes.values()) {
-      node.regenerate(dt);
+      node.regenerate(SEASONAL_RESOURCES.has(node.type) ? dt * growth : dt);
     }
     for (const structure of game.world.structures.values()) {
       const produces = STRUCTURES[structure.type].produces;
       if (produces && (structure.stock ?? 0) < produces.max) {
         structure.stock = Math.min(
           produces.max,
-          (structure.stock ?? 0) + (produces.perMinute / 60_000) * dt,
+          (structure.stock ?? 0) + (produces.perMinute / 60_000) * dt * growth,
         );
       }
     }

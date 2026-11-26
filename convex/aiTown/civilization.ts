@@ -156,6 +156,16 @@ export class ResourceNode {
 // Structures
 // ---------------------------------------------------------------------------
 
+export const marketOffer = v.object({
+  id: v.number(),
+  sellerId: playerId,
+  itemId: v.string(),
+  quantity: v.number(),
+  // Total price in shells for the whole lot.
+  price: v.number(),
+});
+export type MarketOffer = Infer<typeof marketOffer>;
+
 export const serializedStructure = {
   id: v.string(),
   type: v.string(),
@@ -169,6 +179,9 @@ export const serializedStructure = {
   contents: v.optional(inventory),
   // Producing structures (farm plots): fractional stock that grows over time.
   stock: v.optional(v.number()),
+  // Markets: goods left for sale (held by the market until bought or withdrawn).
+  offers: v.optional(v.array(marketOffer)),
+  nextOfferId: v.optional(v.number()),
 };
 export type SerializedStructure = ObjectType<typeof serializedStructure>;
 
@@ -182,6 +195,8 @@ export class Structure {
   fuelUntil?: number;
   contents?: Inventory;
   stock?: number;
+  offers?: MarketOffer[];
+  nextOfferId?: number;
 
   constructor(serialized: SerializedStructure) {
     if (!isStructureTypeId(serialized.type)) {
@@ -196,6 +211,8 @@ export class Structure {
     this.fuelUntil = serialized.fuelUntil;
     this.contents = serialized.contents;
     this.stock = serialized.stock;
+    this.offers = serialized.offers;
+    this.nextOfferId = serialized.nextOfferId;
   }
 
   serialize(): SerializedStructure {
@@ -209,6 +226,8 @@ export class Structure {
       fuelUntil: this.fuelUntil,
       contents: this.contents,
       stock: this.stock === undefined ? undefined : Math.round(this.stock * 1000) / 1000,
+      offers: this.offers,
+      nextOfferId: this.nextOfferId,
     };
   }
 }

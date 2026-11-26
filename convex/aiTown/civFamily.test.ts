@@ -438,3 +438,147 @@ describe('prices', () => {
     expect(goodsValue({ shells: 50, flint: 2 })).toBe(2 * itemValue('flint'));
   });
 });
+
+describe('knowledge spreading', () => {
+  test('a long conversation passes some understanding each way, even without a lesson', () => {
+    const { game, ada, bo, conversation } = familyScene();
+    // Ada knows Foraging (25 points) and Bo doesn't; Bo knows Stone Knapping (50) and Ada
+    // doesn't. Each picks up 30 points of the other's idea.
+    conversation.leave(game, T0, ada);
+    expect(bo.knownTech.has('foraging')).toBe(true);
+    expect(ada.knownTech.has('stone_knapping')).toBe(false);
+    expect(ada.researchProgress.stone_knapping).toBe(30);
+    expect(game.pendingScratchpad.some((e) => e.playerId === ada.id && /some Stone Knapping \(30\/50\)/.test(e.text))).toBe(true);
+    expect(game.pendingScratchpad.some((e) => e.playerId === bo.id && /came to understand Systematic Foraging/.test(e.text))).toBe(true);
+  });
+
+  test('passive learning completes an idea once enough has been understood', () => {
+    const { game, ada, bo, conversation } = familyScene();
+    ada.researchProgress.stone_knapping = 40; // needs 50
+    conversation.leave(game, T0, ada);
+    expect(ada.knownTech.has('stone_knapping')).toBe(true);
+    expect(game.pendingCivEvents.some((e) => e.kind === 'taught' && e.playerId === ada.id && e.otherPlayerId === bo.id)).toBe(true);
+  });
+
+  test('short conversations pass nothing on', () => {
+    const { game, ada, conversation } = familyScene();
+    conversation.numMessages = 2;
+    conversation.leave(game, T0, ada);
+    expect(ada.researchProgress.stone_knapping).toBeUndefined();
+  });
+
+  test('agents are nudged to learn from, or teach, whoever is nearby', () => {
+    const { game, ada, bo, fire } = familyScene();
+    game.world.conversations.clear();
+    game.world.structures.delete(fire.id); // no family nudge
+    ada.knownTech = new Set(['observation']);
+    bo.knownTech = new Set(['observation', 'foraging', 'stone_knapping']);
+    ada.hunger = 50; // not eligible for a family either
+    let ctx = contextFor(game, ada.id, T0);
+    expect(ctx.suggestion).toMatchObject({ action: { kind: 'talk', playerId: bo.id }, why: expect.stringMatching(/understands/) });
+    ctx = contextFor(game, bo.id, T0);
+    expect(ctx.suggestion).toMatchObject({ action: { kind: 'talk', playerId: ada.id }, why: expect.stringMatching(/teach them/) });
+  });
+});
+
+describe('seasons', () => {
+  test('wild plants barely regrow in winter, while wood is unaffected', () => {
+    const { game } = familyScene();
+    const bush = [...game.world.resourceNodes.values()].find((n) => n.type === 'berry_bush')!;
+    const tree = [...game.world.resourceNodes.values()].find((n) => n.type === 'tree')!;
+    bush.quantity = 0;
+    tree.quantity = 0;
+    // Jump to winter (day 22) and let a minute of game time pass.
+    const winter = T0 + 21.5 * GAME_DAY_MS;
+    game.tick(winter);
+    game.tick(winter + 5000);
+    const winterBerries = bush.quantity;
+    const winterWood = tree.quantity;
+    bush.quantity = 0;
+    tree.quantity = 0;
+    const summer = T0 + 8 * GAME_DAY_MS;
+    game.lastCivTick = undefined;
+    game.tick(summer);
+    game.tick(summer + 5000);
+    expect(bush.quantity / winterBerries).toBeCloseTo(1.5 / 0.2, 1);
+    expect(tree.quantity).toBeCloseTo(winterWood, 5);
+  });
+
+  test('agents are warned before and during winter', () => {
+    const { game, ada } = familyScene();
+    const lateAutumn = T0 + 19.5 * GAME_DAY_MS; // Day 6 of Autumn
+    expect(contextFor(game, ada.id, lateAutumn).bottlenecks.join(' ')).toMatch(/Winter starts in 2 days/);
+    expect(contextFor(game, ada.id, T0 + 22 * GAME_DAY_MS).bottlenecks.join(' ')).toMatch(/It is winter/);
+  });
+});
+
+describe('markets', () => {
+  function marketScene() {
+    const scene = familyScene();
+    const { game, ada } = scene;
+    const market = new Structure({
+      id: 's:7',
+      type: 'market',
+      x: Math.round(ada.position.x) + 1,
+      y: Math.round(ada.position.y),
+      builtBy: ada.id,
+      builtAt: T0,
+    });
+    game.world.structures.set(market.id, market);
+    scene.bo.position = { ...ada.position };
+    return { ...scene, market };
+  }
+
+  test('goods are escrowed for sale, bought with shells, and the seller is paid', () => {
+    const { game, ada, bo, market } = marketScene();
+    ada.inventory = { flint: 5 };
+    bo.inventory = { shells: 10 };
+    expect(
+      game.handleInput(T0, 'sellItems', { playerId: ada.id, structureId: market.id, itemId: 'flint', quantity: 3, price: 7 }),
+    ).toMatch(/offer 1/);
+    expect(ada.inventory.flint).toBe(2);
+    expect(() => game.handleInput(T0, 'buyOffer', { playerId: bo.id, structureId: market.id, offerId: 9 })).toThrow(
+      /no offer 9/,
+    );
+    expect(game.handleInput(T0, 'buyOffer', { playerId: bo.id, structureId: market.id, offerId: 1 })).toBe(
+      'Bought 3 flint for 7 shells.',
+    );
+    expect(bo.inventory).toEqual({ shells: 3, flint: 3 });
+    expect(ada.inventory.shells).toBe(7);
+    expect(market.offers).toEqual([]);
+    expect(game.pendingScratchpad.some((e) => e.playerId === ada.id && /bought your 3 flint/.test(e.text))).toBe(true);
+  });
+
+  test('sellers can take goods back; limits and money are enforced', () => {
+    const { game, ada, bo, market } = marketScene();
+    ada.inventory = { flint: 9, shells: 1 };
+    for (let i = 0; i < 3; i++) {
+      game.handleInput(T0, 'sellItems', { playerId: ada.id, structureId: market.id, itemId: 'flint', quantity: 1, price: 2 });
+    }
+    expect(() =>
+      game.handleInput(T0, 'sellItems', { playerId: ada.id, structureId: market.id, itemId: 'flint', quantity: 1, price: 2 }),
+    ).toThrow(/already have 3 things for sale/);
+    expect(() =>
+      game.handleInput(T0, 'sellItems', { playerId: ada.id, structureId: market.id, itemId: 'shells', quantity: 1, price: 2 }),
+    ).toThrow(/can't sell "shells"/);
+    expect(game.handleInput(T0, 'buyOffer', { playerId: ada.id, structureId: market.id, offerId: 2 })).toBe('Took back 1 flint.');
+    expect(ada.inventory.flint).toBe(7);
+    bo.inventory = {};
+    expect(() => game.handleInput(T0, 'buyOffer', { playerId: bo.id, structureId: market.id, offerId: 1 })).toThrow(
+      /costs 2 shells and you have 0/,
+    );
+    bo.position = { x: ada.position.x + 15, y: ada.position.y };
+    expect(() => game.handleInput(T0, 'buyOffer', { playerId: bo.id, structureId: market.id, offerId: 1 })).toThrow(
+      /next to the market/,
+    );
+  });
+
+  test('agents see nearby offers with fair prices, and can choose to buy', () => {
+    const { game, ada, bo, market } = marketScene();
+    market.offers = [{ id: 4, sellerId: bo.id, itemId: 'flint', quantity: 2, price: 5 }];
+    const ctx = contextFor(game, ada.id, T0);
+    expect(ctx.market?.offers[0]).toMatch(new RegExp(`offer 4: 2 flint for 5 shells \\(fair price ~${2 * itemValue('flint')}\\) from Bo`));
+    const r = parseDecision(`{"action":{"kind":"buy","structureId":"${market.id}","offerId":4}}`);
+    expect(r.ok && r.decision.action).toEqual({ kind: 'buy', structureId: market.id, offerId: 4 });
+  });
+});

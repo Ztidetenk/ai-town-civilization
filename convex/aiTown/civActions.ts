@@ -27,6 +27,11 @@ import {
 import {
   COLLABORATION_MULTIPLIER,
   ELDER_TEACH_MULTIPLIER,
+  MAX_MARKET_OFFERS,
+  MAX_OFFER_PRICE,
+  MAX_OFFERS_PER_SELLER,
+  PASSIVE_LEARNING_MIN_MESSAGES,
+  PASSIVE_LEARNING_POINTS,
   FIRE_FUEL_PER_WOOD_MS,
   MAX_ENERGY,
   MAX_FIRE_FUEL_MS,
@@ -63,6 +68,7 @@ import type { Game } from './game';
 import { GameId, parseGameId } from './ids';
 import { blocked, movePlayer } from './movement';
 import { lifeStage } from './civFamily';
+import type { Conversation } from './conversation';
 import type { Player } from './player';
 
 // The civilization game rules. Every function validates its inputs against the current
@@ -902,4 +908,128 @@ export function giveItems(
     text: `${giverName} gave you ${describeItems(counts)}.`,
   });
   return ok(`Gave ${describeItems(counts)}.`);
+}
+
+// ---------------------------------------------------------------------------
+// Passive learning
+// ---------------------------------------------------------------------------
+
+/**
+ * A long conversation passes some understanding of one idea each way, even if nobody
+ * tagged a lesson: each person picks up the easiest idea the other knows that they're
+ * ready for. Elders pass on more.
+ */
+export function passiveLearning(game: Game, now: number, conversation: Conversation) {
+  if (conversation.numMessages < PASSIVE_LEARNING_MIN_MESSAGES) return;
+  const members = [...conversation.participants.values()];
+  if (members.length !== 2 || !members.every((m) => m.status.kind === 'participating')) return;
+  const [a, b] = members.map((m) => game.world.players.get(m.playerId));
+  if (!a || !b) return;
+  for (const [teacher, learner] of [
+    [a, b],
+    [b, a],
+  ] as const) {
+    const learnerKnows = knownTechs(game.world, learner);
+    const candidate = [...knownTechs(game.world, teacher)]
+      .filter((t) => !learnerKnows.has(t) && missingPrerequisites(t, learnerKnows).length === 0)
+      .sort((x, y) => TECHS[x].requiredCognitiveProgress - TECHS[y].requiredCognitiveProgress)[0];
+    if (!candidate) continue;
+    const tech = TECHS[candidate];
+    const points =
+      PASSIVE_LEARNING_POINTS * (lifeStage(game, teacher, now) === 'elder' ? ELDER_TEACH_MULTIPLIER : 1);
+    const progress = Math.min(tech.requiredCognitiveProgress, (learner.researchProgress[candidate] ?? 0) + points);
+    const teacherName = game.playerDescriptions.get(teacher.id)?.name ?? 'Someone';
+    if (progress >= tech.requiredCognitiveProgress) {
+      learnTech(game, now, learner, candidate, 'taught', teacher);
+      game.recordCivEvent({ kind: 'taught', playerId: learner.id, otherPlayerId: teacher.id, techId: candidate, time: now });
+      game.logOutcome(learner.id, {
+        kind: 'success',
+        action: 'learn',
+        text: `Talking with ${teacherName}, you came to understand ${techName(candidate)}.`,
+      });
+    } else {
+      learner.researchProgress[candidate] = Math.round(progress * 100) / 100;
+      game.logOutcome(learner.id, {
+        kind: 'success',
+        action: 'learn',
+        text: `Talking with ${teacherName} taught you some ${techName(candidate)} (${Math.round(progress)}/${tech.requiredCognitiveProgress}).`,
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Markets
+// ---------------------------------------------------------------------------
+
+function marketInReach(game: Game, player: Player, structureId: string) {
+  const structure = structureInReach(game, player, structureId);
+  if (!(structure instanceof Structure)) return structure;
+  if (!STRUCTURES[structure.type].market) return fail(`A ${STRUCTURES[structure.type].name.toLowerCase()} isn't a market.`);
+  structure.offers ??= [];
+  return structure;
+}
+
+/** Leaves goods at a market for sale at a total price in shells. */
+export function sellItems(
+  game: Game,
+  now: number,
+  seller: Player,
+  args: { structureId: string; itemId: string; quantity: number; price: number },
+): ActionResult {
+  const market = marketInReach(game, seller, args.structureId);
+  if (!(market instanceof Structure)) return market;
+  if (!isItemId(args.itemId) || args.itemId === 'shells') return fail(`You can't sell "${args.itemId}" here.`);
+  const quantity = Math.floor(args.quantity);
+  const price = Math.floor(args.price);
+  if (quantity < 1) return fail('Sell at least one.');
+  if (price < 1 || price > MAX_OFFER_PRICE) return fail(`Prices run from 1 to ${MAX_OFFER_PRICE} shells.`);
+  const counts = { [args.itemId]: quantity };
+  if ((seller.inventory[args.itemId] ?? 0) < quantity) return fail(`You don't have ${describeItems(counts)}.`);
+  const offers = market.offers!;
+  if (offers.length >= MAX_MARKET_OFFERS) return fail('The market is full; wait for something to sell.');
+  if (offers.filter((o) => o.sellerId === seller.id).length >= MAX_OFFERS_PER_SELLER) {
+    return fail(`You already have ${MAX_OFFERS_PER_SELLER} things for sale here.`);
+  }
+  removeItems(seller.inventory, counts);
+  const id = market.nextOfferId ?? 1;
+  market.nextOfferId = id + 1;
+  offers.push({ id, sellerId: seller.id, itemId: args.itemId, quantity, price });
+  return ok(`Put ${describeItems(counts)} up for sale for ${price} shells (offer ${id}).`);
+}
+
+/** Buys an offer at a market; buying your own offer takes it back. */
+export function buyOffer(
+  game: Game,
+  now: number,
+  buyer: Player,
+  args: { structureId: string; offerId: number },
+): ActionResult {
+  const market = marketInReach(game, buyer, args.structureId);
+  if (!(market instanceof Structure)) return market;
+  const offer = market.offers!.find((o) => o.id === args.offerId);
+  if (!offer) return fail(`There's no offer ${args.offerId} at this market.`);
+  if (!isItemId(offer.itemId)) return fail('That offer is spoiled.');
+  const counts = { [offer.itemId]: offer.quantity };
+  const own = offer.sellerId === buyer.id;
+  if (!own && (buyer.inventory.shells ?? 0) < offer.price) {
+    return fail(`That costs ${offer.price} shells and you have ${buyer.inventory.shells ?? 0}.`);
+  }
+  const fit = inventoryFitProblem(game.world, buyer, counts, own ? {} : { shells: offer.price });
+  if (fit) return fail(fit);
+  market.offers = market.offers!.filter((o) => o !== offer);
+  addItems(buyer.inventory, counts);
+  if (own) return ok(`Took back ${describeItems(counts)}.`);
+  removeItems(buyer.inventory, { shells: offer.price });
+  const seller = game.world.players.get(offer.sellerId as GameId<'players'>);
+  if (seller) {
+    addItems(seller.inventory, { shells: offer.price });
+    const buyerName = game.playerDescriptions.get(buyer.id)?.name ?? 'Someone';
+    game.logOutcome(seller.id, {
+      kind: 'success',
+      action: 'sell',
+      text: `${buyerName} bought your ${describeItems(counts)} for ${offer.price} shells.`,
+    });
+  }
+  return ok(`Bought ${describeItems(counts)} for ${offer.price} shells.`);
 }

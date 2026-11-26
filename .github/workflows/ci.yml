@@ -1,0 +1,27 @@
+name: CI
+
+# Typechecks the Convex backend and the frontend, runs the test suite, and builds the
+# frontend on every push and pull request. Needs no secrets: nothing here talks to Convex
+# or an LLM.
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Typecheck backend
+        run: npx tsc --noEmit -p convex
+      - name: Typecheck frontend
+        run: npx tsc --noEmit
+      - name: Tests
+        run: npm test -- --silent
+      - name: Build frontend
+        run: npx vite build

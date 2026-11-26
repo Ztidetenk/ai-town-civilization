@@ -1,5 +1,8 @@
 # AI Town 🏠💻💌
 
+> **This fork adds a civilization mode:** early humans who research, build, trade, raise
+> families and grow old, from foraging to metallurgy. See [CIVILIZATION.md](./CIVILIZATION.md).
+
 [Live Demo](https://www.convex.dev/ai-town)
 
 [Join our community Discord: AI Stack Devs](https://discord.gg/PQUmTBTGmT)

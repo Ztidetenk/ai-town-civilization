@@ -37,6 +37,7 @@ import {
 import { elapsedDays } from '../../data/calendar';
 import { tickCivilization } from './civTick';
 import { considerBirth } from './civFamily';
+import { passiveLearning } from './civActions';
 import type { Conversation } from './conversation';
 import { STRUCTURES } from '../../data/techTree';
 import { SCRATCHPAD_SIZE } from '../constants';
@@ -229,6 +230,7 @@ export class Game extends AbstractGame {
   }
 
   conversationEnded(conversation: Conversation, now: number) {
+    passiveLearning(this, now, conversation);
     considerBirth(this, now, conversation);
   }
 

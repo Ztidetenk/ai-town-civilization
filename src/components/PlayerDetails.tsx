@@ -10,6 +10,7 @@ import { Player } from '../../convex/aiTown/player';
 import { GameId } from '../../convex/aiTown/ids';
 import { ServerGame } from '../hooks/serverGame';
 import CivPlayerInfo from './CivPlayerInfo';
+import HumanActions from './HumanActions';
 
 export default function PlayerDetails({
   worldId,
@@ -220,6 +221,16 @@ export default function PlayerDetails({
           <h2 className="bg-brown-700 text-base sm:text-lg text-center">
             {player.activity.description}
           </h2>
+        </div>
+      )}
+      {humanPlayer && (isMe || inConversationWithMe) && (
+        <div className="mt-6">
+          <HumanActions
+            engineId={engineId}
+            game={game}
+            player={humanPlayer}
+            partnerId={inConversationWithMe ? player.id : undefined}
+          />
         </div>
       )}
       <div className="mt-6">

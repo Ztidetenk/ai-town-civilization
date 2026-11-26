@@ -7,8 +7,10 @@ import type { Game } from './game';
 import type { Player } from './player';
 import {
   collaborate,
+  buyOffer,
   consumeItem,
   giveItems,
+  sellItems,
   learnTech,
   research,
   startBuild,
@@ -68,6 +70,14 @@ export const civAction = v.union(
   }),
   v.object({ kind: v.literal('talk'), playerId }),
   v.object({
+    kind: v.literal('sell'),
+    structureId: v.string(),
+    itemId: v.string(),
+    quantity: v.number(),
+    price: v.number(),
+  }),
+  v.object({ kind: v.literal('buy'), structureId: v.string(), offerId: v.number() }),
+  v.object({
     kind: v.literal('give'),
     recipientId: playerId,
     itemId: v.string(),
@@ -107,6 +117,10 @@ export function dispatchCivAction(
       return talkAction(game, now, player, action);
     case 'give':
       return giveItems(game, now, player, action);
+    case 'sell':
+      return sellItems(game, now, player, action);
+    case 'buy':
+      return buyOffer(game, now, player, action);
     case 'move':
       return moveAction(game, now, player, action);
     case 'wait':
@@ -225,6 +239,13 @@ export const civInputs = {
   teachTech: playerAction('teach', { learnerId: v.string(), techId: v.string() }),
   consumeItem: playerAction('eat', { itemId: v.string(), quantity: v.optional(v.number()) }),
   giveItem: playerAction('give', { recipientId: v.string(), itemId: v.string(), quantity: v.number() }),
+  sellItems: playerAction('sell', {
+    structureId: v.string(),
+    itemId: v.string(),
+    quantity: v.number(),
+    price: v.number(),
+  }),
+  buyOffer: playerAction('buy', { structureId: v.string(), offerId: v.number() }),
   tendFire: playerAction('tendFire', { structureId: v.string() }),
   transferItems: playerAction('store', {
     structureId: v.string(),

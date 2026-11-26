@@ -174,3 +174,16 @@ export const LIFESPAN_SPREAD_DAYS = 16;
 export const STARVATION_DEATH_DAYS = 1;
 // Nobody dies if it would leave fewer people than this, so the world never empties.
 export const MIN_SURVIVORS = 2;
+
+// ---------------------------------------------------------------------------
+// Knowledge spreading and markets
+// ---------------------------------------------------------------------------
+
+// A real conversation (at least this many messages) passes some understanding of one idea
+// each way, even if nobody explicitly teaches.
+export const PASSIVE_LEARNING_MIN_MESSAGES = 4;
+export const PASSIVE_LEARNING_POINTS = 30;
+// Market limits keep the world document small.
+export const MAX_MARKET_OFFERS = 12;
+export const MAX_OFFERS_PER_SELLER = 3;
+export const MAX_OFFER_PRICE = 999;
