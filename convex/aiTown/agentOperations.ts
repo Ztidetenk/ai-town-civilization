@@ -393,7 +393,11 @@ export const agentThink = internalAction({
     let failure: string | undefined;
     let hypothesis: string | undefined;
     try {
-      const raw = await ctx.runQuery(internal.aiTown.agentOperations.cognitionData, args);
+      const raw = await ctx.runQuery(internal.aiTown.agentOperations.cognitionData, {
+        worldId: args.worldId,
+        agentId: args.agentId,
+        playerId: args.playerId,
+      });
       const context = buildCognitionContext(
         { ...raw, map: new WorldMap(raw.map), playerId: args.playerId },
         Date.now(),
@@ -415,7 +419,8 @@ export const agentThink = internalAction({
       }
       const { content } = await chatCompletion({
         messages: buildCognitionMessages(context, memories),
-        max_tokens: 350,
+        // Room for the JSON plus a short thought; 350 cut llama3.1 off mid-object.
+        max_tokens: 500,
         temperature: 0.4,
       });
       const parsed = parseDecision(content);

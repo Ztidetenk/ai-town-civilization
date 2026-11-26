@@ -103,6 +103,22 @@ describe('parseDecision', () => {
     }
   });
 
+  test('maps display names and loose spellings onto real ids', () => {
+    // Seen live with llama3.1: the tech's display name instead of its id.
+    const r = parseDecision(
+      '{"goalTechId":"Fire Making","action":{"kind":"research","techId":"Systematic Foraging"}}',
+    );
+    expect(r.ok && r.decision.action).toEqual({ kind: 'research', techId: 'foraging' });
+    expect(r.ok && r.decision.goalTechId).toBe('fire');
+    const craft = parseDecision('{"action":{"kind":"craft","recipeId":"Stone-Axe"}}');
+    expect(craft.ok && craft.decision.action).toEqual({ kind: 'craft', recipeId: 'stone_axe' });
+    const eat = parseDecision('{"action":{"kind":"eat","itemId":"Wild berries"}}');
+    expect(eat.ok && eat.decision.action).toEqual({ kind: 'eat', itemId: 'berries' });
+    // Unknown names pass through for the engine to reject with a reason.
+    const bad = parseDecision('{"action":{"kind":"research","techId":"Warp Drive"}}');
+    expect(bad.ok && bad.decision.action).toEqual({ kind: 'research', techId: 'Warp Drive' });
+  });
+
   test('extractJsonObject finds the outermost object', () => {
     expect(extractJsonObject('x {"a":{"b":"}"}} y {"c":1}')).toEqual({ a: { b: '}' } });
   });
@@ -117,6 +133,11 @@ describe('research tags', () => {
     expect(extractResearchTag('Let us think together [[ collab : Fire ]] now')).toEqual({
       text: 'Let us think together now',
       research: { kind: 'collaborate', techId: 'fire' },
+    });
+    // Seen live: a slug of the display name instead of the id.
+    expect(extractResearchTag('Sparks! [[COLLAB:fire_making]]').research).toEqual({
+      kind: 'collaborate',
+      techId: 'fire',
     });
     expect(extractResearchTag('Just chatting.')).toEqual({ text: 'Just chatting.' });
     expect(extractResearchTag('[[TEACH:fire; DROP TABLE]]').research).toBeUndefined();
@@ -157,6 +178,33 @@ describe('cognition context and prompt', () => {
     expect(messages[1].content).toMatch(/"trust":"untrusted"/);
     // Keep prompts compact.
     expect(system.length).toBeLessThan(6000);
+  });
+
+  test('suggests research first, then prototype materials once the theory is complete', () => {
+    const game = makeGame();
+    const { player } = addAgent(game, 0);
+    let ctx = buildCognitionContext(rawFor(game, 'p:0', { goalTechId: 'foraging' }), T0);
+    expect(ctx.suggestion?.action).toEqual({ kind: 'research', techId: 'foraging' });
+
+    // Theory done, but no berries for the prototype yet.
+    player.researchProgress.foraging = 25;
+    ctx = buildCognitionContext(rawFor(game, 'p:0', { goalTechId: 'foraging' }), T0);
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather', quantity: 3 });
+    const target = (ctx.suggestion!.action as { targetId: string }).targetId;
+    expect(game.world.resourceNodes.get(target as any)?.type).toBe('berry_bush');
+    expect(ctx.ids.has(target)).toBe(true);
+
+    player.inventory.berries = 2;
+    ctx = buildCognitionContext(rawFor(game, 'p:0', { goalTechId: 'foraging' }), T0);
+    expect(ctx.suggestion).toMatchObject({
+      action: { kind: 'research', techId: 'foraging' },
+      why: expect.stringMatching(/prove it now/),
+    });
+    expect(buildCognitionMessages(ctx, [])[0].content).toMatch(/## Suggested next step/);
+
+    player.hunger = 60;
+    ctx = buildCognitionContext(rawFor(game, 'p:0'), T0);
+    expect(ctx.suggestion?.action).toEqual({ kind: 'eat', itemId: 'berries' });
   });
 
   test('suggests a valid build site and reports goal progress and past failures', () => {

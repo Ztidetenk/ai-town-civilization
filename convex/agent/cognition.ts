@@ -21,7 +21,12 @@ import {
   missingPrerequisites,
   ItemId,
 } from '../../data/techTree';
-import { MAX_ENERGY, MAX_PROMPT_ENTITIES } from '../constants';
+import {
+  MAX_ENERGY,
+  MAX_PROMPT_ENTITIES,
+  RESEARCH_COOLDOWN_MS,
+  RESEARCH_ENERGY_COST,
+} from '../constants';
 import { distance } from '../util/geometry';
 import type { LLMMessage } from '../util/llm';
 import { placementProblem, PlacementView } from '../aiTown/civActions';
@@ -86,6 +91,8 @@ export type CognitionContext = {
   entities: Entity[];
   people: Array<{ id: string; name: string; distance: number; free: boolean; canTeachYou: string[]; couldLearn: string[] }>;
   craftable: string[];
+  /** A computed hint at a sensible next action; the model may choose otherwise. */
+  suggestion?: { action: CivAction; why: string };
   buildable: Array<{ type: string; name: string; site?: { x: number; y: number } }>;
   bottlenecks: string[];
   scratchpad: Array<{ kind: string; action: string; text: string }>;
@@ -95,6 +102,8 @@ export type CognitionContext = {
 };
 
 const MAX_FRONTIER = 5;
+// Carrying at least this many of an item counts as "plenty" in the prompt, to curb hoarding.
+const PLENTY = 8;
 const MAX_PEOPLE = 3;
 const MAX_CRAFTABLE = 5;
 const MAX_SCRATCHPAD_IN_PROMPT = 5;
@@ -165,6 +174,10 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       distance: distance(player.position, node),
       note: `${node.available} ${ITEMS[def.yields].name.toLowerCase()} left${workable ? '' : ', you lack the know-how'}${
         def.requiresTool ? ', needs a pick' : ''
+      }${
+        (player.inventory[def.yields] ?? 0) >= PLENTY
+          ? `; you already carry ${player.inventory[def.yields]}, which is plenty`
+          : ''
       }`,
       priority: needed.has(def.yields) ? 0 : 1,
     });
@@ -268,6 +281,18 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     craftable,
     buildable,
     bottlenecks: townBottlenecks(world, player, now),
+    suggestion: suggestNextStep({
+      world,
+      player,
+      known,
+      goalId,
+      frontier,
+      people,
+      craftable,
+      buildable,
+      now,
+      ids,
+    }),
     scratchpad: raw.scratchpad.slice(0, MAX_SCRATCHPAD_IN_PROMPT),
     lastHypothesis: raw.lastHypothesis,
     ids,
@@ -353,7 +378,7 @@ function round1(n: number) {
 // ---------------------------------------------------------------------------
 
 export const DECISION_FORMAT = `Reply with ONE JSON object and nothing else:
-{"thought": "<one or two sentences of causal reasoning>",
+{"thought": "<causal reasoning in at most 25 words>",
  "hypothesis": "<optional: a testable idea about how the world works>",
  "goalTechId": "<optional: the tech id you are working toward>",
  "action": <one action>}
@@ -393,6 +418,13 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
   }
   if (ctx.lastHypothesis) lines.push(`Your last hypothesis: ${ctx.lastHypothesis}`);
 
+  if (ctx.suggestion) {
+    lines.push(
+      '',
+      `## Suggested next step (a hint from your instincts; choose otherwise if you reason better)`,
+      `${JSON.stringify(ctx.suggestion.action)}: ${ctx.suggestion.why}`,
+    );
+  }
   lines.push('', `## Town bottlenecks`);
   lines.push(...(ctx.bottlenecks.length > 0 ? ctx.bottlenecks.map((b) => `- ${b}`) : ['- None obvious.']));
 
@@ -488,7 +520,7 @@ export const decisionSchema = z.object({
   goalTechId: id.optional(),
   action: thinkActionSchema,
 });
-export type Decision = z.infer<typeof decisionSchema> & { action: CivAction };
+export type Decision = Omit<z.infer<typeof decisionSchema>, 'action'> & { action: CivAction };
 
 /** Finds the outermost JSON object in a reply that may include prose or code fences. */
 export function extractJsonObject(text: string): unknown {
@@ -514,6 +546,40 @@ export function extractJsonObject(text: string): unknown {
   throw new Error('unterminated JSON object in the reply');
 }
 
+/**
+ * Smaller models often write a display name ("Systematic Foraging", "Stone Axe") or a
+ * loose spelling ("stone-axe") where an id belongs. Map those onto real ids so a turn
+ * isn't wasted; anything unrecognised is passed through for the engine to reject.
+ */
+export function normalizeId(
+  value: string,
+  table: Record<string, { name: string }>,
+): string {
+  if (value in table) return value;
+  const slug = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (slug in table) return slug;
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const target = plain(value);
+  const match = Object.entries(table).find(([, def]) => plain(def.name) === target);
+  return match ? match[0] : value;
+}
+
+function normalizeAction(action: CivAction): CivAction {
+  switch (action.kind) {
+    case 'research':
+      return { ...action, techId: normalizeId(action.techId, TECHS) };
+    case 'craft':
+      return { ...action, recipeId: normalizeId(action.recipeId, RECIPES) };
+    case 'build':
+      return { ...action, structureType: normalizeId(action.structureType, STRUCTURES) };
+    case 'eat':
+    case 'store':
+      return { ...action, itemId: normalizeId(action.itemId, ITEMS) };
+    default:
+      return action;
+  }
+}
+
 export function parseDecision(
   text: string,
 ): { ok: true; decision: Decision } | { ok: false; reason: string } {
@@ -535,7 +601,10 @@ export function parseDecision(
       reason: `Your reply didn't match the action format (${issue.path.join('.') || 'reply'}: ${issue.message}). Use one of the listed action shapes.`,
     };
   }
-  return { ok: true, decision: parsed.data as Decision };
+  const decision = parsed.data as Decision;
+  decision.action = normalizeAction(decision.action);
+  if (decision.goalTechId) decision.goalTechId = normalizeId(decision.goalTechId, TECHS);
+  return { ok: true, decision };
 }
 
 // ---------------------------------------------------------------------------
@@ -557,7 +626,11 @@ export function extractResearchTag(text: string): {
   if (!match) return { text: cleaned };
   return {
     text: cleaned,
-    research: { kind: match[1].toUpperCase() === 'TEACH' ? 'teach' : 'collaborate', techId: match[2].toLowerCase() },
+    research: {
+      kind: match[1].toUpperCase() === 'TEACH' ? 'teach' : 'collaborate',
+      // Models often slug the display name ("fire_making"); map it to the real id ("fire").
+      techId: normalizeId(match[2].toLowerCase(), TECHS),
+    },
   };
 }
 
@@ -590,4 +663,104 @@ export function researchConversationPrompt(
     );
   }
   return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Suggested next step
+// ---------------------------------------------------------------------------
+
+/**
+ * A simple, deterministic plan that keeps progress moving: eat when hungry, keep reasoning
+ * about the most promising idea, fetch prototype materials once a theory is complete, then
+ * use what has been unlocked. Smaller models follow this kind of scaffold far better than
+ * they plan multi-step research on their own. It is only a hint in the prompt.
+ */
+export function suggestNextStep(args: {
+  world: World;
+  player: Player;
+  known: Set<TechId>;
+  goalId?: TechId;
+  frontier: FrontierTech[];
+  people: CognitionContext['people'];
+  craftable: string[];
+  buildable: CognitionContext['buildable'];
+  now: number;
+  ids: Set<string>;
+}): CognitionContext['suggestion'] {
+  const { world, player, known, goalId, frontier, people, craftable, buildable, now, ids } = args;
+
+  // 1. Eat the most nourishing food carried when getting hungry.
+  if (player.hunger >= 50 || player.energy <= 35) {
+    const food = (Object.keys(player.inventory) as ItemId[])
+      .filter((i) => (player.inventory[i] ?? 0) > 0 && ITEMS[i]?.food)
+      .sort((a, b) => ITEMS[b].food!.energy - ITEMS[a].food!.energy)[0];
+    if (food) {
+      return { action: { kind: 'eat', itemId: food }, why: 'you are getting hungry and carry food.' };
+    }
+  }
+
+  const candidates = [goalId, ...frontier.map((f) => f.id)].filter(
+    (t, i, all): t is TechId =>
+      !!t && !known.has(t) && all.indexOf(t) === i && missingPrerequisites(t, known).length === 0,
+  );
+  const offCooldown =
+    player.lastResearchAt === undefined || now >= player.lastResearchAt + RESEARCH_COOLDOWN_MS;
+  for (const t of candidates) {
+    const tech = TECHS[t];
+    const progress = player.researchProgress[t] ?? 0;
+    const missing = missingItems(player.inventory, tech.requiredResources);
+    const theoryDone = progress >= tech.requiredCognitiveProgress;
+    // 2. Keep reasoning toward the idea; prove it once the prototype materials are in hand.
+    if (offCooldown && player.energy >= RESEARCH_ENERGY_COST && (!theoryDone || missing.length === 0)) {
+      return {
+        action: { kind: 'research', techId: t },
+        why: theoryDone
+          ? `you understand ${tech.name} and carry the prototype materials: prove it now.`
+          : `${tech.name} is ${Math.round(progress)}/${tech.requiredCognitiveProgress} understood; keep reasoning.`,
+      };
+    }
+    // 3. Fetch a missing prototype material from the nearest workable source.
+    for (const { item, missing: short } of missing) {
+      const node = nearestSource(world, player, known, item);
+      if (node) {
+        ids.add(node.id);
+        return {
+          action: { kind: 'gather', targetId: node.id, quantity: Math.min(5, short + 1) },
+          why: `${tech.name} needs ${ITEMS[item].name.toLowerCase()} for its prototype; the nearest is at (${node.x}, ${node.y}).`,
+        };
+      }
+    }
+  }
+  // 4. Use what has been unlocked.
+  const build = buildable.find((b) => b.site);
+  if (build) {
+    return {
+      action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y },
+      why: `you can build a ${build.name.toLowerCase()} now.`,
+    };
+  }
+  if (craftable.length > 0) {
+    const recipe = RECIPES[craftable[0] as keyof typeof RECIPES];
+    return { action: { kind: 'craft', recipeId: craftable[0] }, why: `you have everything to ${recipe.name.toLowerCase()}.` };
+  }
+  // 5. Learn from someone who knows more.
+  const teacher = people.find((p) => p.free && p.canTeachYou.length > 0);
+  if (teacher) {
+    return {
+      action: { kind: 'talk', playerId: teacher.id },
+      why: `${teacher.name} could teach you ${teacher.canTeachYou[0]}.`,
+    };
+  }
+  return undefined;
+}
+
+function nearestSource(world: World, player: Player, known: Set<TechId>, item: ItemId) {
+  let best: { id: string; x: number; y: number; d: number } | undefined;
+  for (const n of world.resourceNodes.values()) {
+    const def = RESOURCE_TYPES[n.type];
+    if (def.yields !== item || n.available < 1 || !canGatherResource(n.type, known)) continue;
+    const d = distance(player.position, n);
+    if (!best || d < best.d) best = { id: n.id, x: n.x, y: n.y, d };
+  }
+  return best;
 }

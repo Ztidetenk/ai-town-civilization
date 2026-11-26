@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as agent_cognition from "../agent/cognition.js";
 import type * as agent_conversation from "../agent/conversation.js";
 import type * as agent_embeddingsCache from "../agent/embeddingsCache.js";
 import type * as agent_memory from "../agent/memory.js";
@@ -15,6 +16,11 @@ import type * as aiTown_agent from "../aiTown/agent.js";
 import type * as aiTown_agentDescription from "../aiTown/agentDescription.js";
 import type * as aiTown_agentInputs from "../aiTown/agentInputs.js";
 import type * as aiTown_agentOperations from "../aiTown/agentOperations.js";
+import type * as aiTown_civActions from "../aiTown/civActions.js";
+import type * as aiTown_civInputs from "../aiTown/civInputs.js";
+import type * as aiTown_civRules from "../aiTown/civRules.js";
+import type * as aiTown_civTick from "../aiTown/civTick.js";
+import type * as aiTown_civilization from "../aiTown/civilization.js";
 import type * as aiTown_conversation from "../aiTown/conversation.js";
 import type * as aiTown_conversationMembership from "../aiTown/conversationMembership.js";
 import type * as aiTown_game from "../aiTown/game.js";
@@ -50,6 +56,7 @@ import type * as util_minheap from "../util/minheap.js";
 import type * as util_object from "../util/object.js";
 import type * as util_sleep from "../util/sleep.js";
 import type * as util_types from "../util/types.js";
+import type * as util_validate from "../util/validate.js";
 import type * as util_xxhash from "../util/xxhash.js";
 import type * as world from "../world.js";
 
@@ -60,6 +67,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  "agent/cognition": typeof agent_cognition;
   "agent/conversation": typeof agent_conversation;
   "agent/embeddingsCache": typeof agent_embeddingsCache;
   "agent/memory": typeof agent_memory;
@@ -67,6 +75,11 @@ declare const fullApi: ApiFromModules<{
   "aiTown/agentDescription": typeof aiTown_agentDescription;
   "aiTown/agentInputs": typeof aiTown_agentInputs;
   "aiTown/agentOperations": typeof aiTown_agentOperations;
+  "aiTown/civActions": typeof aiTown_civActions;
+  "aiTown/civInputs": typeof aiTown_civInputs;
+  "aiTown/civRules": typeof aiTown_civRules;
+  "aiTown/civTick": typeof aiTown_civTick;
+  "aiTown/civilization": typeof aiTown_civilization;
   "aiTown/conversation": typeof aiTown_conversation;
   "aiTown/conversationMembership": typeof aiTown_conversationMembership;
   "aiTown/game": typeof aiTown_game;
@@ -102,6 +115,7 @@ declare const fullApi: ApiFromModules<{
   "util/object": typeof util_object;
   "util/sleep": typeof util_sleep;
   "util/types": typeof util_types;
+  "util/validate": typeof util_validate;
   "util/xxhash": typeof util_xxhash;
   world: typeof world;
 }>;
