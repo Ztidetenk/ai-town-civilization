@@ -140,3 +140,18 @@ export const FIRE_FUEL_PER_WOOD_MS = 5 * 60_000;
 export const MAX_FIRE_FUEL_MS = 20 * 60_000;
 // Inputs that only internal (testing) mutations may send; `sendInput` rejects them.
 export const DEBUG_INPUT_PREFIX = 'debug';
+
+// ---------------------------------------------------------------------------
+// Population growth
+// ---------------------------------------------------------------------------
+
+// Every person is an LLM agent, so growth is capped to keep thinking responsive.
+export const MAX_POPULATION = 8;
+// Chance that an eligible pair's finished conversation results in a child.
+export const BIRTH_CHANCE = 0.5;
+export const BIRTH_MIN_ENERGY = 60;
+export const BIRTH_MAX_HUNGER = 40;
+// Parents must be within this many tiles of a burning campfire.
+export const FAMILY_FIRE_RADIUS = 8;
+export const BIRTH_ENERGY_COST = 25;
+export const BIRTH_HUNGER_COST = 15;

@@ -77,6 +77,7 @@ export const RESOURCE_TYPE_IDS = [
   'water_source',
   'copper_vein',
   'tin_vein',
+  'shell_bed',
 ] as const;
 export type ResourceTypeId = (typeof RESOURCE_TYPE_IDS)[number];
 
@@ -92,6 +93,8 @@ export const ITEM_IDS = [
   'water',
   'copper_ore',
   'tin_ore',
+  // Currency: shells are the band's money, traded between people.
+  'shells',
   // Food
   'cooked_meal',
   'bread',
@@ -251,6 +254,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   water: { name: 'Water', emoji: '💧', weight: 1 },
   copper_ore: { name: 'Copper ore', emoji: '🟠', weight: 3 },
   tin_ore: { name: 'Tin ore', emoji: '⚪', weight: 3 },
+  shells: { name: 'Shells', emoji: '🐚', weight: 0.05 },
 
   cooked_meal: {
     name: 'Cooked meal',
@@ -426,6 +430,16 @@ export const RESOURCE_TYPES: Record<ResourceTypeId, ResourceTypeDef> = {
     regenPerMinute: 0.08,
     requiresTool: true,
     seedCount: 2,
+  },
+  shell_bed: {
+    name: 'Shell bed',
+    emoji: '🐚',
+    yields: 'shells',
+    gatherMs: 3000,
+    maxQuantity: 15,
+    regenPerMinute: 0.5,
+    requiresTool: false,
+    seedCount: 4,
   },
 };
 

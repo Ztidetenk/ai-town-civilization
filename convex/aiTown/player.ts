@@ -72,6 +72,10 @@ export const serializedPlayer = {
   wellFedUntil: v.optional(v.number()),
   // Last research/collaboration/teaching action, for the research cooldown.
   lastResearchAt: v.optional(v.number()),
+  // Engine time this person was born in the world (founders have none).
+  bornAt: v.optional(v.number()),
+  // Engine time of this person's most recent child, for the birth cooldown.
+  lastBirthAt: v.optional(v.number()),
 };
 export type SerializedPlayer = ObjectType<typeof serializedPlayer>;
 
@@ -95,6 +99,8 @@ export class Player {
   task?: PlayerTask;
   wellFedUntil?: number;
   lastResearchAt?: number;
+  bornAt?: number;
+  lastBirthAt?: number;
 
   constructor(serialized: SerializedPlayer) {
     const { id, human, pathfinding, activity, lastInput, position, facing, speed } = serialized;
@@ -106,6 +112,8 @@ export class Player {
     this.task = serialized.task;
     this.wellFedUntil = serialized.wellFedUntil;
     this.lastResearchAt = serialized.lastResearchAt;
+    this.bornAt = serialized.bornAt;
+    this.lastBirthAt = serialized.lastBirthAt;
     this.id = parseGameId('players', id);
     this.human = human;
     this.pathfinding = pathfinding;
@@ -307,6 +315,8 @@ export class Player {
       task: this.task,
       wellFedUntil: this.wellFedUntil,
       lastResearchAt: this.lastResearchAt,
+      bornAt: this.bornAt,
+      lastBirthAt: this.lastBirthAt,
     };
   }
 }

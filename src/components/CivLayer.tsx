@@ -167,3 +167,20 @@ function Campfire({ structure, tileDim, lit }: { structure: Structure; tileDim: 
     </Container>
   );
 }
+
+/** A dark-blue wash over the map at dusk, night and dawn. Not interactive. */
+export function NightOverlay({ width, height, alpha }: { width: number; height: number; alpha: number }) {
+  // Quantize so the overlay redraws a few times per dusk, not every frame.
+  const level = Math.round(alpha * 50) / 50;
+  const draw = useCallback(
+    (g: PIXI.Graphics) => {
+      g.clear();
+      if (level <= 0) return;
+      g.beginFill(0x0b1030, level);
+      g.drawRect(0, 0, width, height);
+      g.endFill();
+    },
+    [width, height, level],
+  );
+  return <Graphics draw={draw} eventMode="none" />;
+}

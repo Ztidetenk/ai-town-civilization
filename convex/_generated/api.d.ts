@@ -17,6 +17,7 @@ import type * as aiTown_agentDescription from "../aiTown/agentDescription.js";
 import type * as aiTown_agentInputs from "../aiTown/agentInputs.js";
 import type * as aiTown_agentOperations from "../aiTown/agentOperations.js";
 import type * as aiTown_civActions from "../aiTown/civActions.js";
+import type * as aiTown_civFamily from "../aiTown/civFamily.js";
 import type * as aiTown_civInputs from "../aiTown/civInputs.js";
 import type * as aiTown_civRules from "../aiTown/civRules.js";
 import type * as aiTown_civTick from "../aiTown/civTick.js";
@@ -76,6 +77,7 @@ declare const fullApi: ApiFromModules<{
   "aiTown/agentInputs": typeof aiTown_agentInputs;
   "aiTown/agentOperations": typeof aiTown_agentOperations;
   "aiTown/civActions": typeof aiTown_civActions;
+  "aiTown/civFamily": typeof aiTown_civFamily;
   "aiTown/civInputs": typeof aiTown_civInputs;
   "aiTown/civRules": typeof aiTown_civRules;
   "aiTown/civTick": typeof aiTown_civTick;

@@ -1,0 +1,236 @@
+import * as gentle from '../../data/gentle';
+import { GAME_DAY_MS } from '../../data/calendar';
+import { RESOURCE_TYPES, RESOURCE_TYPE_IDS } from '../../data/techTree';
+import { MAX_POPULATION } from '../constants';
+import { buildCognitionContext, buildCognitionMessages, extractResearchTag } from '../agent/cognition';
+import { Agent } from './agent';
+import { birthProblem, considerBirth } from './civFamily';
+import { Structure, tileIsOpen } from './civilization';
+import { Conversation } from './conversation';
+import { Game } from './game';
+import { GameId } from './ids';
+import { blocked } from './movement';
+import { Player } from './player';
+import { PlayerDescription } from './playerDescription';
+
+const T0 = 1_700_000_000_000;
+
+function makeGame(seed = true) {
+  const engine = { _id: 'e', _creationTime: 0, currentTime: T0, generationNumber: 0, running: true, processedInputNumber: 0 };
+  const game = new Game(engine as any, 'w' as any, {
+    world: { nextId: 100, conversations: [], players: [], agents: [] },
+    playerDescriptions: [],
+    agentDescriptions: [],
+    worldMap: {
+      width: gentle.mapwidth,
+      height: gentle.mapheight,
+      tileSetUrl: '',
+      tileSetDimX: 0,
+      tileSetDimY: 0,
+      tileDim: 32,
+      bgTiles: [],
+      objectTiles: gentle.objmap as number[][][],
+      animatedSprites: [],
+    },
+  });
+  if (seed) game.handleInput(T0, 'initCivilization', {});
+  return game;
+}
+
+let nextSprite = 1;
+function addPerson(game: Game, n: number, name: string, position: { x: number; y: number }) {
+  const playerId = `p:${n}` as GameId<'players'>;
+  game.world.players.set(playerId, new Player({ id: playerId, lastInput: T0, position, facing: { dx: 1, dy: 0 }, speed: 0 }));
+  game.playerDescriptions.set(
+    playerId,
+    new PlayerDescription({ playerId, name, character: `f${nextSprite++}`, description: '' }),
+  );
+  const agentId = `a:${n}` as GameId<'agents'>;
+  game.world.agents.set(agentId, new Agent({ id: agentId, playerId }));
+  return game.world.players.get(playerId)!;
+}
+
+function openTileNear(game: Game, x: number, y: number) {
+  for (let r = 0; r < 20; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        const t = { x: x + dx, y: y + dy };
+        if (tileIsOpen(game.worldMap, t.x, t.y) && !blocked(game, T0, t)) return t;
+      }
+    }
+  }
+  throw new Error('no open tile');
+}
+
+/** Two band members finishing a real conversation next to a lit campfire. */
+function familyScene() {
+  nextSprite = 1;
+  const game = makeGame();
+  const home = openTileNear(game, 20, 14);
+  const ada = addPerson(game, 0, 'Ada', home);
+  const bo = addPerson(game, 1, 'Bo', openTileNear(game, home.x + 2, home.y));
+  ada.knownTech = new Set(['observation', 'foraging', 'fire']);
+  bo.knownTech = new Set(['observation', 'fire', 'stone_knapping']);
+  const fire = new Structure({
+    id: 's:1',
+    type: 'campfire',
+    x: home.x,
+    y: home.y + 3,
+    builtBy: ada.id,
+    builtAt: T0,
+    fuelUntil: T0 + 600_000,
+  });
+  game.world.structures.set(fire.id, fire);
+  const conversation = new Conversation({
+    id: 'c:9',
+    creator: ada.id,
+    created: T0,
+    numMessages: 4,
+    participants: [
+      { playerId: ada.id, invited: T0, status: { kind: 'participating', started: T0 } },
+      { playerId: bo.id, invited: T0, status: { kind: 'participating', started: T0 } },
+    ],
+  });
+  game.world.conversations.set(conversation.id, conversation);
+  return { game, ada, bo, fire, conversation };
+}
+
+const always = () => 0;
+const never = () => 0.99;
+
+describe('births', () => {
+  test('a well-fed pair by the fire can have a child who inherits shared knowledge', () => {
+    const { game, ada, bo, conversation } = familyScene();
+    considerBirth(game, T0, conversation, always);
+    expect(game.world.players.size).toBe(3);
+    const child = [...game.world.players.values()].find((p) => p.id !== ada.id && p.id !== bo.id)!;
+    expect([...child.knownTech].sort()).toEqual(['fire', 'observation']);
+    expect(child.bornAt).toBe(T0);
+    const desc = game.playerDescriptions.get(child.id)!;
+    expect(desc.name).toBe('Ash');
+    expect(desc.description).toMatch(/born on Day 1 of Spring, Year 1 to Ada and Bo/);
+    // A sprite nobody else uses.
+    expect(['f1', 'f2']).not.toContain(desc.character);
+    expect([...game.world.agents.values()].some((a) => a.playerId === child.id)).toBe(true);
+    expect(game.descriptionsModified).toBe(true);
+    expect(game.pendingCivEvents.at(-1)).toMatchObject({ kind: 'born', playerId: child.id, parentIds: [ada.id, bo.id] });
+    expect(ada.energy).toBe(75);
+    expect(ada.lastBirthAt).toBe(T0);
+    expect(blocked(game, T0, child.position, child.id)).toBeNull();
+  });
+
+  test('ending a conversation goes through the hook, and chance can say no', () => {
+    const { game, ada, conversation } = familyScene();
+    const random = Math.random;
+    Math.random = never;
+    try {
+      conversation.leave(game, T0, ada);
+    } finally {
+      Math.random = random;
+    }
+    expect(game.world.conversations.size).toBe(0);
+    expect(game.world.players.size).toBe(2);
+  });
+
+  test('needs food, rest, a burning fire, a real conversation, and respects cooldown and cap', () => {
+    let s = familyScene();
+    expect(birthProblem(s.game, T0, s.ada, s.bo)).toBeNull();
+
+    s.ada.hunger = 60;
+    expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/well fed/);
+
+    s = familyScene();
+    s.fire.fuelUntil = T0 - 1;
+    expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/campfire/);
+
+    s = familyScene();
+    s.ada.lastBirthAt = T0 - GAME_DAY_MS / 2;
+    expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/too recently/);
+    expect(birthProblem(s.game, T0 + GAME_DAY_MS, s.ada, s.bo)).toBeNull();
+
+    s = familyScene();
+    s.conversation.numMessages = 1;
+    considerBirth(s.game, T0, s.conversation, always);
+    expect(s.game.world.players.size).toBe(2);
+
+    s = familyScene();
+    for (let i = 2; i < MAX_POPULATION; i++) addPerson(s.game, i, `X${i}`, openTileNear(s.game, 10 + i * 2, 30));
+    expect(birthProblem(s.game, T0, s.ada, s.bo)).toMatch(/limit of 8/);
+  });
+});
+
+describe('giving and money', () => {
+  test('shells can be handed to a conversation partner, and the tag is parsed from messages', () => {
+    const { game, ada, bo } = familyScene();
+    ada.inventory = { shells: 10 };
+    expect(game.handleInput(T0, 'giveItem', { playerId: ada.id, recipientId: bo.id, itemId: 'shells', quantity: 4 })).toBe(
+      'Gave 4 shells.',
+    );
+    expect(ada.inventory.shells).toBe(6);
+    expect(bo.inventory.shells).toBe(4);
+    expect(() =>
+      game.handleInput(T0, 'giveItem', { playerId: ada.id, recipientId: bo.id, itemId: 'shells', quantity: 50 }),
+    ).toThrow(/don't have 50 shells/);
+
+    expect(extractResearchTag('Here, for the flint. [[GIVE:shells:3]]')).toEqual({
+      text: 'Here, for the flint.',
+      gift: { itemId: 'shells', quantity: 3 },
+    });
+    expect(extractResearchTag('Take these [[GIVE:Wild berries:2]] [[TEACH:fire]]')).toEqual({
+      text: 'Take these',
+      gift: { itemId: 'berries', quantity: 2 },
+      research: { kind: 'teach', techId: 'fire' },
+    });
+  });
+
+  test('gifts attached to a conversation message are applied before leaving', () => {
+    const { game, ada, bo } = familyScene();
+    ada.inventory = { shells: 5 };
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    agent.inProgressOperation = { name: 'agentGenerateMessage', operationId: 'o:1', started: T0 };
+    game.handleInput(T0, 'agentFinishSendingMessage', {
+      agentId: agent.id,
+      conversationId: 'c:9',
+      timestamp: T0,
+      operationId: 'o:1',
+      leaveConversation: false,
+      gift: { itemId: 'shells', quantity: 2 },
+    });
+    expect(bo.inventory.shells).toBe(2);
+    expect(game.pendingScratchpad.map((e) => e.text)).toContain('Ada gave you 2 shells.');
+  });
+});
+
+describe('calendar and new resources in existing worlds', () => {
+  test('init adds resource types missing from an already-seeded world, and dates it', () => {
+    const game = makeGame(false);
+    game.world.civ.seeded = true; // an old world seeded before shell beds existed
+    game.handleInput(T0, 'initCivilization', {});
+    expect(game.world.civ.foundedAt).toBe(T0);
+    const counts = new Map<string, number>();
+    for (const n of game.world.resourceNodes.values()) counts.set(n.type, (counts.get(n.type) ?? 0) + 1);
+    for (const t of RESOURCE_TYPE_IDS) expect(counts.get(t)).toBe(RESOURCE_TYPES[t].seedCount);
+    expect(game.handleInput(T0, 'initCivilization', {})).toEqual({ seeded: 0 });
+  });
+
+  test('prompts carry the date, money and population', () => {
+    const { game, ada } = familyScene();
+    ada.inventory = { shells: 7 };
+    const ctx = buildCognitionContext(
+      {
+        world: game.world.serialize(),
+        map: game.worldMap,
+        playerId: ada.id,
+        names: { 'p:0': 'Ada', 'p:1': 'Bo' },
+        identity: '',
+        plan: '',
+        scratchpad: [],
+      },
+      T0 + GAME_DAY_MS / 4,
+    );
+    const system = buildCognitionMessages(ctx, [])[0].content as string;
+    expect(system).toMatch(/It is Day 1 of Spring, Year 1, 12:00 \(day\)\. The band has 2 people\./);
+    expect(system).toMatch(/Money: 7 shells/);
+    expect(system).toMatch(/may start a family/);
+  });
+});

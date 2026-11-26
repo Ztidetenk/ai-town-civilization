@@ -8,6 +8,7 @@ import type { Player } from './player';
 import {
   collaborate,
   consumeItem,
+  giveItems,
   learnTech,
   research,
   startBuild,
@@ -20,7 +21,13 @@ import {
 import { ActionResult, fail, ok } from './civRules';
 import { movePlayer } from './movement';
 import { Conversation } from './conversation';
-import { isEraId, isItemId, isTechId, techsThroughEra } from '../../data/techTree';
+import {
+  RESOURCE_TYPE_IDS,
+  isEraId,
+  isItemId,
+  isTechId,
+  techsThroughEra,
+} from '../../data/techTree';
 
 // Engine inputs for the civilization layer.
 //
@@ -59,6 +66,12 @@ export const civAction = v.union(
     quantity: v.number(),
   }),
   v.object({ kind: v.literal('talk'), playerId }),
+  v.object({
+    kind: v.literal('give'),
+    recipientId: playerId,
+    itemId: v.string(),
+    quantity: v.number(),
+  }),
   v.object({ kind: v.literal('move'), x: v.number(), y: v.number() }),
   v.object({ kind: v.literal('wait') }),
 );
@@ -91,6 +104,8 @@ export function dispatchCivAction(
       return transferItems(game, now, player, action);
     case 'talk':
       return talkAction(game, now, player, action);
+    case 'give':
+      return giveItems(game, now, player, action);
     case 'move':
       return moveAction(game, now, player, action);
     case 'wait':
@@ -167,13 +182,24 @@ export const civInputs = {
   // civilization layer existed.
   initCivilization: inputHandler({
     args: {},
-    handler: (game) => {
+    handler: (game, now) => {
       const civ = game.world.civ;
-      if (civ.seeded) {
+      civ.foundedAt ??= now;
+      // A fresh world gets every resource type; an existing one only gets types added to
+      // the tech tree since it was seeded (e.g. shell beds).
+      const present = new Set([...game.world.resourceNodes.values()].map((n) => n.type));
+      const types = civ.seeded ? RESOURCE_TYPE_IDS.filter((t) => !present.has(t)) : RESOURCE_TYPE_IDS;
+      if (types.length === 0) {
         return { seeded: 0 };
       }
-      const nodes = generateResourceNodes(game.worldMap, RESOURCE_SEED, () =>
-        game.allocId('resources'),
+      const nodes = generateResourceNodes(
+        game.worldMap,
+        RESOURCE_SEED + (civ.seeded ? 1 : 0),
+        () => game.allocId('resources'),
+        {
+          types,
+          avoid: [...game.world.resourceNodes.values(), ...game.world.structures.values()],
+        },
       );
       for (const node of nodes) {
         game.world.resourceNodes.set(node.id, node);
@@ -197,6 +223,7 @@ export const civInputs = {
   collaborateOnResearch: playerAction('collaborate', { partnerId: v.string(), techId: v.string() }),
   teachTech: playerAction('teach', { learnerId: v.string(), techId: v.string() }),
   consumeItem: playerAction('eat', { itemId: v.string(), quantity: v.optional(v.number()) }),
+  giveItem: playerAction('give', { recipientId: v.string(), itemId: v.string(), quantity: v.number() }),
   tendFire: playerAction('tendFire', { structureId: v.string() }),
   transferItems: playerAction('store', {
     structureId: v.string(),

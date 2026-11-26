@@ -864,3 +864,39 @@ export function survivalReflex(game: Game, now: number, player: Player): boolean
   }
   return result.ok;
 }
+
+// ---------------------------------------------------------------------------
+// Giving and paying
+// ---------------------------------------------------------------------------
+
+/**
+ * Hands items (including shells, the band's money) to the person you're talking to. Trade
+ * emerges from two gifts: one pays shells, the other hands over the goods.
+ */
+export function giveItems(
+  game: Game,
+  now: number,
+  giver: Player,
+  args: { recipientId: string; itemId: string; quantity: number },
+): ActionResult {
+  const recipient = findPartner(game, giver, args.recipientId);
+  if ('ok' in recipient) return recipient;
+  if (!isItemId(args.itemId)) return fail(`"${args.itemId}" isn't a known item.`);
+  const quantity = Math.floor(args.quantity);
+  if (quantity < 1 || quantity > 100) return fail(`You can give between 1 and 100 at a time.`);
+  const counts = { [args.itemId]: quantity };
+  if ((giver.inventory[args.itemId] ?? 0) < quantity) {
+    return fail(`You don't have ${describeItems(counts)} to give.`);
+  }
+  const fit = inventoryFitProblem(game.world, recipient, counts);
+  if (fit) return fail(`They can't take it: ${fit}`);
+  removeItems(giver.inventory, counts);
+  addItems(recipient.inventory, counts);
+  const giverName = game.playerDescriptions.get(giver.id)?.name ?? 'Someone';
+  game.logOutcome(recipient.id, {
+    kind: 'success',
+    action: 'receive',
+    text: `${giverName} gave you ${describeItems(counts)}.`,
+  });
+  return ok(`Gave ${describeItems(counts)}.`);
+}

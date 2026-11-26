@@ -7,6 +7,7 @@ import { carryCapacity, knownTechs } from '../../convex/aiTown/civRules.ts';
 import type { Player } from '../../convex/aiTown/player.ts';
 import { ServerGame } from '../hooks/serverGame.ts';
 import { taskLabel } from '../civ/civUi.ts';
+import { ageInDays, formatDate, gameDate } from '../../data/calendar.ts';
 
 // Per-agent civilization inspector, shown in the side panel for the selected player:
 // needs, what they're doing and thinking, what they carry, and what they know.
@@ -48,7 +49,7 @@ export default function CivPlayerInfo({
   const mind = useQuery(api.world.agentMind, agent ? { worldId, playerId: player.id } : 'skip');
   const now = Date.now();
   const known = [...knownTechs(game.world, player)];
-  const inventory = Object.entries(player.inventory).filter(([, q]) => q > 0);
+  const inventory = Object.entries(player.inventory).filter(([i, q]) => q > 0 && i !== 'shells');
   const research = Object.entries(player.researchProgress).filter(([t]) => isTechId(t));
   const task = taskLabel(game.world, player, now);
   const goal = agent?.goalTechId && isTechId(agent.goalTechId) ? agent.goalTechId : undefined;
@@ -62,6 +63,23 @@ export default function CivPlayerInfo({
           <Bar label="🍖 Hunger" value={player.hunger} max={MAX_HUNGER} color="bg-red-400" />
         </div>
         {wellFed && <p className="text-xs text-amber-200">Well fed: thinking faster</p>}
+
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <p>
+            <span className="text-brown-300">💰 Money: </span>
+            <span className="font-bold">🐚 {player.inventory.shells ?? 0}</span> shells
+          </p>
+          {player.bornAt !== undefined && game.world.civ.foundedAt !== undefined && (
+            <p className="text-xs">
+              <span className="text-brown-300">Born </span>
+              {formatDate(gameDate(game.world.civ.foundedAt, player.bornAt))}
+              {' · '}
+              {ageInDays(player.bornAt, now) === 0
+                ? 'a newborn'
+                : `${ageInDays(player.bornAt, now)} day${ageInDays(player.bornAt, now) === 1 ? '' : 's'} old`}
+            </p>
+          )}
+        </div>
 
         {(task || goal || mind?.hypothesis) && (
           <div className="space-y-1">

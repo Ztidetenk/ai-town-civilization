@@ -12,6 +12,7 @@ import { DebugTimeManager } from './DebugTimeManager.tsx';
 import { GameId } from '../../convex/aiTown/ids.ts';
 import { useServerGame } from '../hooks/serverGame.ts';
 import CivilizationPanel from './CivilizationPanel.tsx';
+import { GameClock } from './GameClock.tsx';
 import { useCivToasts } from '../hooks/useCivToasts.ts';
 
 import { ERAS } from '../../data/techTree.ts';
@@ -64,6 +65,7 @@ export default function Game() {
           {showCiv && (
             <CivilizationPanel worldId={worldId} game={game} onClose={() => setShowCiv(false)} />
           )}
+          <GameClock foundedAt={game.world.civ.foundedAt} population={game.world.players.size} />
           <div className="absolute inset-0">
             <div className="container">
               <Stage width={width} height={height} options={{ backgroundColor: 0x7ab5ff }}>

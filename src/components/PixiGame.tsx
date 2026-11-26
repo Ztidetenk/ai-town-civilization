@@ -14,7 +14,8 @@ import { DebugPath } from './DebugPath.tsx';
 import { PositionIndicator } from './PositionIndicator.tsx';
 import { SHOW_DEBUG_UI } from './Game.tsx';
 import { ServerGame } from '../hooks/serverGame.ts';
-import { CivLayer } from './CivLayer.tsx';
+import { CivLayer, NightOverlay } from './CivLayer.tsx';
+import { darkness, gameDate } from '../../data/calendar.ts';
 
 export const PixiGame = (props: {
   worldId: Id<'worlds'>;
@@ -109,6 +110,15 @@ export const PixiGame = (props: {
         onpointerdown={onMapPointerDown}
       />
       <CivLayer game={props.game} now={props.historicalTime ?? Date.now()} />
+      <NightOverlay
+        width={width * tileDim}
+        height={height * tileDim}
+        alpha={
+          props.game.world.civ.foundedAt === undefined
+            ? 0
+            : darkness(gameDate(props.game.world.civ.foundedAt, props.historicalTime ?? Date.now()))
+        }
+      />
       {players.map(
         (p) =>
           // Only show the path for the human player in non-debug mode.

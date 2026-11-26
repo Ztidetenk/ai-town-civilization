@@ -199,6 +199,8 @@ export class Conversation {
         agent.toRemember = this.id;
       }
     }
+    // Civilization hook (e.g. a well-fed pair by the fire may start a family).
+    game.conversationEnded(this, now);
     game.world.conversations.delete(this.id);
   }
 

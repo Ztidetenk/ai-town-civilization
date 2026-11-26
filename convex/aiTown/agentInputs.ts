@@ -16,6 +16,9 @@ export const conversationResearch = v.object({
   techId: v.string(),
 });
 
+/** Items an agent hands to its conversation partner with a [[GIVE:item:qty]] tag. */
+export const conversationGift = v.object({ itemId: v.string(), quantity: v.number() });
+
 export const agentInputs = {
   finishRememberConversation: inputHandler({
     args: {
@@ -89,6 +92,7 @@ export const agentInputs = {
       operationId: v.string(),
       leaveConversation: v.boolean(),
       research: v.optional(conversationResearch),
+      gift: v.optional(conversationGift),
     },
     handler: (game, now, args) => {
       const agentId = parseGameId('agents', args.agentId);
@@ -133,6 +137,23 @@ export const agentInputs = {
             result.ok
               ? { kind: 'success', action: action.kind, text: result.message }
               : { kind: 'failure', action: action.kind, text: result.reason },
+          );
+        }
+      }
+      if (args.gift) {
+        const recipientId = [...conversation.participants.keys()].find((id) => id !== player.id);
+        if (recipientId) {
+          const result = dispatchCivAction(game, now, player, {
+            kind: 'give',
+            recipientId,
+            itemId: args.gift.itemId,
+            quantity: args.gift.quantity,
+          });
+          game.logOutcome(
+            player.id,
+            result.ok
+              ? { kind: 'success', action: 'give', text: result.message }
+              : { kind: 'failure', action: 'give', text: result.reason },
           );
         }
       }

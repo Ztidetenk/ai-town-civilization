@@ -21,8 +21,10 @@ import {
   missingPrerequisites,
   ItemId,
 } from '../../data/techTree';
+import { formatDate, formatTime, gameDate } from '../../data/calendar';
 import {
   MAX_ENERGY,
+  MAX_POPULATION,
   MAX_PROMPT_ENTITIES,
   RESEARCH_COOLDOWN_MS,
   RESEARCH_ENERGY_COST,
@@ -76,6 +78,10 @@ export type CognitionContext = {
   name: string;
   identity: string;
   plan: string;
+  /** e.g. "Day 3 of Spring, Year 1, 14:20 (day)" */
+  date: string;
+  shells: number;
+  population: number;
   position: { x: number; y: number };
   energy: number;
   hunger: number;
@@ -260,10 +266,14 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
 
   const era = world.civ.era;
   const nextEraId = ERA_IDS[eraIndex(era) + 1];
+  const today = gameDate(world.civ.foundedAt ?? now, now);
   return {
     name: raw.names[player.id] ?? player.id,
     identity: raw.identity,
     plan: raw.plan,
+    date: `${formatDate(today)}, ${formatTime(today)} (${today.phase})`,
+    shells: player.inventory.shells ?? 0,
+    population: world.players.size,
     position: { x: round1(player.position.x), y: round1(player.position.y) },
     energy: Math.round(player.energy),
     hunger: Math.round(player.hunger),
@@ -358,6 +368,12 @@ export function townBottlenecks(world: World, player: Player, now: number): stri
   if (fragile.length > 0) {
     out.push(`Only one person knows ${fragile.slice(0, 3).map((t) => TECHS[t].name).join(', ')}; teaching spreads it.`);
   }
+  const hasFire = [...world.structures.values()].some((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now);
+  if (hasFire && world.players.size < MAX_POPULATION && out.length < 3) {
+    out.push(
+      `The band can grow: two well-fed, rested people who talk together near a burning campfire may start a family (up to ${MAX_POPULATION} people).`,
+    );
+  }
   if (out.length < 3) {
     const era = world.civ.era;
     const next = ERA_IDS[eraIndex(era) + 1];
@@ -404,6 +420,8 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     `About you: ${ctx.identity}`,
     '',
     `## Your state`,
+    `It is ${ctx.date}. The band has ${ctx.population} people.`,
+    `Money: ${ctx.shells} shells.`,
     `Position (${ctx.position.x}, ${ctx.position.y}). Energy ${ctx.energy}/${MAX_ENERGY}, hunger ${ctx.hunger}/100${ctx.wellFed ? ', well fed (thinking faster)' : ''}.`,
     `Carrying (${ctx.weight}/${ctx.capacity} weight): ${ctx.inventory}.`,
     `You understand: ${ctx.known.length > 0 ? ctx.known.join(', ') : 'nothing yet beyond instinct'}.`,
@@ -612,6 +630,7 @@ export function parseDecision(
 // ---------------------------------------------------------------------------
 
 const RESEARCH_TAG = /\[\[\s*(TEACH|COLLAB)\s*:\s*([a-z_]{1,40})\s*\]\]/i;
+const GIFT_TAG = /\[\[\s*GIVE\s*:\s*([a-z_ ]{1,40}?)\s*:\s*(\d{1,3})\s*\]\]/i;
 
 /**
  * Pulls an optional `[[TEACH:tech_id]]` / `[[COLLAB:tech_id]]` tag out of a conversation
@@ -620,12 +639,22 @@ const RESEARCH_TAG = /\[\[\s*(TEACH|COLLAB)\s*:\s*([a-z_]{1,40})\s*\]\]/i;
 export function extractResearchTag(text: string): {
   text: string;
   research?: { kind: 'teach' | 'collaborate'; techId: string };
+  gift?: { itemId: string; quantity: number };
 } {
   const match = text.match(RESEARCH_TAG);
-  const cleaned = text.replace(new RegExp(RESEARCH_TAG.source, 'gi'), '').replace(/\s{2,}/g, ' ').trim();
-  if (!match) return { text: cleaned };
+  const giftMatch = text.match(GIFT_TAG);
+  const cleaned = text
+    .replace(new RegExp(RESEARCH_TAG.source, 'gi'), '')
+    .replace(new RegExp(GIFT_TAG.source, 'gi'), '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const gift = giftMatch
+    ? { itemId: normalizeId(giftMatch[1].trim(), ITEMS), quantity: Number(giftMatch[2]) }
+    : undefined;
+  if (!match) return gift ? { text: cleaned, gift } : { text: cleaned };
   return {
     text: cleaned,
+    ...(gift ? { gift } : {}),
     research: {
       kind: match[1].toUpperCase() === 'TEACH' ? 'teach' : 'collaborate',
       // Models often slug the display name ("fire_making"); map it to the real id ("fire").
@@ -636,7 +665,12 @@ export function extractResearchTag(text: string): {
 
 /** Prompt lines that steer a conversation toward sharing and pooling knowledge. */
 export function researchConversationPrompt(
-  self: { name: string; knownTech?: string[]; researchProgress?: Record<string, number> },
+  self: {
+    name: string;
+    knownTech?: string[];
+    researchProgress?: Record<string, number>;
+    inventory?: Record<string, number>;
+  },
   other: { name: string; knownTech?: string[] },
   publicKnowledge: string[],
   goalTechId: string | undefined,
@@ -657,6 +691,18 @@ export function researchConversationPrompt(
   if (canTeach.length > 0) lines.push(`You could teach ${other.name}: ${fmt(canTeach)}.`);
   if (canLearn.length > 0) lines.push(`${other.name} understands things you don't: ${fmt(canLearn)}; ask them to explain.`);
   if (sharedFrontier.length > 0) lines.push(`Ideas you could work out together: ${fmt(sharedFrontier)}.`);
+  const goods = Object.entries(self.inventory ?? {}).filter(([, q]) => q > 0);
+  const shells = self.inventory?.shells ?? 0;
+  lines.push(
+    `You have ${shells} shells (the band's money)${
+      goods.some(([i]) => i !== 'shells')
+        ? ` and carry ${goods
+            .filter(([i]) => i !== 'shells')
+            .map(([i, q]) => `${q} ${i}`)
+            .join(', ')}`
+        : ''
+    }. You can trade: to pay or hand something over, end your message with [[GIVE:item_id:quantity]], e.g. [[GIVE:shells:3]].`,
+  );
   if (canTeach.length > 0 || sharedFrontier.length > 0) {
     lines.push(
       `If this message actually explains one of your ideas to ${other.name}, end it with [[TEACH:tech_id]]. If you two are reasoning through a shared idea, end it with [[COLLAB:tech_id]]. At most one tag, only with ids listed above.`,

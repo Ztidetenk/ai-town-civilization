@@ -65,8 +65,11 @@ export const civEventFields = {
     v.literal('taught'),
     v.literal('built'),
     v.literal('broadcast'),
+    v.literal('born'),
   ),
   playerId: v.optional(playerId),
+  // For births: the two parents.
+  parentIds: v.optional(v.array(playerId)),
   otherPlayerId: v.optional(playerId),
   // Compact IDs from `data/techTree.ts`; the UI looks up names.
   techId: v.optional(v.string()),
@@ -217,6 +220,8 @@ export const serializedCivilization = {
   publicKnowledge: v.array(v.string()),
   // Set once resource nodes have been seeded, so seeding is idempotent.
   seeded: v.boolean(),
+  // Engine time of Day 1, 06:00 on the in-game calendar (data/calendar.ts).
+  foundedAt: v.optional(v.number()),
 };
 export type SerializedCivilization = ObjectType<typeof serializedCivilization>;
 
@@ -224,6 +229,7 @@ export class Civilization {
   discovered: Map<TechId, { by: GameId<'players'>; at: number }>;
   publicKnowledge: Set<TechId>;
   seeded: boolean;
+  foundedAt?: number;
 
   constructor(serialized: SerializedCivilization) {
     this.discovered = new Map();
@@ -235,6 +241,7 @@ export class Civilization {
     }
     this.publicKnowledge = new Set(serialized.publicKnowledge.filter(isTechId));
     this.seeded = serialized.seeded;
+    this.foundedAt = serialized.foundedAt;
   }
 
   static empty(): Civilization {
@@ -254,6 +261,7 @@ export class Civilization {
       })),
       publicKnowledge: [...this.publicKnowledge],
       seeded: this.seeded,
+      foundedAt: this.foundedAt,
     };
   }
 }
@@ -292,6 +300,9 @@ export function generateResourceNodes(
   map: Pick<WorldMap, 'width' | 'height' | 'objectTiles'>,
   seed: number,
   allocId: () => GameId<'resources'>,
+  // Only seed these types (e.g. ones added after the world was created), keeping clear of
+  // anything already on the map.
+  options: { types?: readonly ResourceTypeId[]; avoid?: Array<{ x: number; y: number }> } = {},
 ): ResourceNode[] {
   const rng = mulberry32(seed);
   const open: Array<{ x: number; y: number }> = [];
@@ -306,13 +317,14 @@ export function generateResourceNodes(
     [open[i], open[j]] = [open[j], open[i]];
   }
   const placed: ResourceNode[] = [];
+  const avoid = options.avoid ?? [];
   let cursor = 0;
-  for (const type of RESOURCE_TYPE_IDS) {
+  for (const type of options.types ?? RESOURCE_TYPE_IDS) {
     const def = RESOURCE_TYPES[type];
     for (let n = 0; n < def.seedCount; n++) {
       while (cursor < open.length) {
         const tile = open[cursor++];
-        const tooClose = placed.some(
+        const tooClose = [...placed, ...avoid].some(
           (p) => Math.max(Math.abs(p.x - tile.x), Math.abs(p.y - tile.y)) < MIN_NODE_SPACING,
         );
         if (tooClose) continue;

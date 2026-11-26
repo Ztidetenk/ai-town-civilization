@@ -2,6 +2,7 @@ import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { DatabaseReader, MutationCtx, mutation } from './_generated/server';
 import { Descriptions } from '../data/characters';
+import { RESOURCE_TYPE_IDS } from '../data/techTree';
 import * as map from '../data/gentle';
 import { insertInput } from './aiTown/insertInput';
 import { Id } from './_generated/dataModel';
@@ -127,7 +128,11 @@ async function shouldSeedCivilization(
     throw new Error(`Invalid world ID: ${worldId}`);
   }
   if (world.civ?.seeded) {
-    return false;
+    // Re-seed only if the tech tree gained resource types this world doesn't have yet.
+    const present = new Set((world.resourceNodes ?? []).map((n) => n.type));
+    if (RESOURCE_TYPE_IDS.every((t) => present.has(t))) {
+      return false;
+    }
   }
   const pending = await db
     .query('inputs')

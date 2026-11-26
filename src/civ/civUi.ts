@@ -92,8 +92,9 @@ export function techName(id: string) {
 
 export type CivEventDoc = {
   _id: string;
-  kind: 'breakthrough' | 'era' | 'taught' | 'built' | 'broadcast';
+  kind: 'breakthrough' | 'era' | 'taught' | 'built' | 'broadcast' | 'born';
   playerId?: string;
+  parentIds?: string[];
   otherPlayerId?: string;
   techId?: string;
   era?: string;
@@ -120,6 +121,13 @@ export function describeEvent(e: CivEventDoc, names: (id: string) => string): { 
       };
     case 'built':
       return { icon: structure?.emoji ?? '🏗️', text: `${who} built a ${structure?.name.toLowerCase() ?? 'structure'}` };
+    case 'born': {
+      const parents = (e.parentIds ?? []).map(names);
+      return {
+        icon: '👶',
+        text: `${who} was born${parents.length === 2 ? ` to ${parents[0]} and ${parents[1]}` : ''}`,
+      };
+    }
     case 'broadcast':
       return { icon: '📣', text: `${who}'s ${structure?.name.toLowerCase() ?? 'monument'} shares their knowledge with everyone` };
   }

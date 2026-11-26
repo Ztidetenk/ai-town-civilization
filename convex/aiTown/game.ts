@@ -33,6 +33,8 @@ import {
   scratchpadEntryFields,
 } from './civilization';
 import { tickCivilization } from './civTick';
+import { considerBirth } from './civFamily';
+import type { Conversation } from './conversation';
 import { STRUCTURES } from '../../data/techTree';
 import { SCRATCHPAD_SIZE } from '../constants';
 
@@ -210,6 +212,10 @@ export class Game extends AbstractGame {
 
   invalidateStructureCache() {
     this.blockedStructureTiles = undefined;
+  }
+
+  conversationEnded(conversation: Conversation, now: number) {
+    considerBirth(this, now, conversation);
   }
 
   handleInput<Name extends InputNames>(now: number, name: Name, args: InputArgs<Name>) {

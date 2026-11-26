@@ -36,6 +36,8 @@ export function tickCivilization(game: Game, now: number) {
   const dt =
     game.lastCivTick === undefined ? 0 : Math.max(0, Math.min(MAX_TICK_DT, now - game.lastCivTick));
   game.lastCivTick = now;
+  // Worlds created before the calendar existed start counting days now.
+  game.world.civ.foundedAt ??= now;
 
   if (dt > 0) {
     for (const node of game.world.resourceNodes.values()) {

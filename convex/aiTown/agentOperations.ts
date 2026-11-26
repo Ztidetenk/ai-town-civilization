@@ -22,7 +22,7 @@ import { api, internal } from '../_generated/api';
 import { sleep } from '../util/sleep';
 import { serializedPlayer } from './player';
 import { CivAction } from './civInputs';
-import { conversationResearch } from './agentInputs';
+import { conversationGift, conversationResearch } from './agentInputs';
 import {
   buildCognitionContext,
   buildCognitionMessages,
@@ -99,7 +99,7 @@ export const agentGenerateMessage = internalAction({
     // Agents can mark a message as teaching or joint research with a trailing tag. The
     // tag is stripped from what people see and becomes an engine action, which validates
     // it (both in this conversation, prerequisites known, etc.).
-    const { text: cleaned, research } = extractResearchTag(rawText);
+    const { text: cleaned, research, gift } = extractResearchTag(rawText);
     const text = cleaned || rawText;
 
     await ctx.runMutation(internal.aiTown.agentOperations.agentSendMessage, {
@@ -109,6 +109,7 @@ export const agentGenerateMessage = internalAction({
       playerId: args.playerId,
       otherPlayerId: args.otherPlayerId,
       research,
+      gift,
       text,
       messageUuid: args.messageUuid,
       leaveConversation: args.type === 'leave',
@@ -214,6 +215,7 @@ export const agentSendMessage = internalMutation({
     playerId,
     otherPlayerId: v.optional(playerId),
     research: v.optional(conversationResearch),
+    gift: v.optional(conversationGift),
     text: v.string(),
     messageUuid: v.string(),
     leaveConversation: v.boolean(),
@@ -244,6 +246,7 @@ export const agentSendMessage = internalMutation({
       leaveConversation: args.leaveConversation,
       operationId: args.operationId,
       research: args.research,
+      gift: args.gift,
     });
   },
 });
