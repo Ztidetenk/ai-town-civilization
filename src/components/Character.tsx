@@ -13,6 +13,7 @@ export const Character = ({
   isThinking = false,
   isSpeaking = false,
   emoji = '',
+  badge,
   isViewer = false,
   speed = 0.1,
   onClick,
@@ -31,6 +32,8 @@ export const Character = ({
   // Shows a speech bubble if true.
   isSpeaking?: boolean;
   emoji?: string;
+  // Small icon for the current task or best tool carried (civilization layer).
+  badge?: string;
   // Highlights the player.
   isViewer?: boolean;
   // The speed of the animation. Can be tuned depending on the side and speed of the NPC.
@@ -101,6 +104,9 @@ export const Character = ({
         animationSpeed={speed}
         anchor={{ x: 0.5, y: 0.5 }}
       />
+      {badge && (
+        <Text x={13} y={12} scale={0.55} text={badge} anchor={{ x: 0.5, y: 0.5 }} />
+      )}
       {emoji && (
         <Text x={0} y={-24} scale={{ x: -0.8, y: 0.8 }} text={emoji} anchor={{ x: 0.5, y: 0.5 }} />
       )}

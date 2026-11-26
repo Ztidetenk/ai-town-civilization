@@ -35,6 +35,10 @@ const TablesToVacuum: TableNames[] = [
   // We can vacuum fewer tables without serious consequences, but the only
   // one that will cause issues over time is having >>100k vectors.
   'memoryEmbeddings',
+  // Civilization history: old hypotheses and events. The engine state keeps everything
+  // that matters for play (who knows what), so these are safe to age out.
+  'researchLogs',
+  'civEvents',
 ];
 
 export const vacuumOldEntries = internalMutation({

@@ -16,6 +16,7 @@ import { fetchEmbedding } from './util/llm';
 import { chatCompletion } from './util/llm';
 import { startConversationMessage } from './agent/conversation';
 import { GameId } from './aiTown/ids';
+import { ERA_IDS, isEraId } from '../data/techTree';
 
 // Clear all of the tables except for the embeddings cache.
 const excludedTables: Array<TableNames> = ['embeddingsCache'];
@@ -200,5 +201,27 @@ export const testConvo = internalAction({
       'p:6' as GameId<'players'>,
     )) as any;
     return await a.readAll();
+  },
+});
+
+// --- Civilization debugging -------------------------------------------------------------
+// e.g. npx convex run testing:unlockEra '{"era": "transport"}'
+export const unlockEra = internalMutation({
+  args: { era: v.string() },
+  handler: async (ctx, args) => {
+    if (!isEraId(args.era)) {
+      throw new Error(`Unknown era "${args.era}". Eras: ${ERA_IDS.join(', ')}`);
+    }
+    const { worldStatus } = await getDefaultWorld(ctx.db);
+    return await insertInput(ctx, worldStatus.worldId, 'debugUnlockEra', { era: args.era });
+  },
+});
+
+// e.g. npx convex run testing:grantItems '{"items": {"wood": 10, "flint": 5}}'
+export const grantItems = internalMutation({
+  args: { playerId: v.optional(v.string()), items: v.record(v.string(), v.number()) },
+  handler: async (ctx, args) => {
+    const { worldStatus } = await getDefaultWorld(ctx.db);
+    return await insertInput(ctx, worldStatus.worldId, 'debugGrantItems', args);
   },
 });

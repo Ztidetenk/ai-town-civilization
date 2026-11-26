@@ -8,6 +8,7 @@ import { serializedWorld } from './world';
 import { serializedWorldMap } from './worldMap';
 import { serializedConversation } from './conversation';
 import { conversationId, playerId } from './ids';
+import { civEventFields } from './civilization';
 
 export const aiTownTables = {
   // This table has a single document that stores all players, conversations, and agents. This
@@ -63,6 +64,14 @@ export const aiTownTables = {
     'worldId',
     'id',
   ]),
+
+  // Notable civilization moments (breakthroughs, new eras, teaching, construction). The
+  // engine can't write tables directly, so it queues these in its step diff and
+  // `saveWorld` inserts them. The UI subscribes to show toasts and a timeline.
+  civEvents: defineTable({
+    worldId: v.id('worlds'),
+    ...civEventFields,
+  }).index('worldId', ['worldId', 'time']),
 
   // The agent layer wants to know what the last (completed) conversation was between two players,
   // so this table represents a labelled graph indicating which players have talked to each other.

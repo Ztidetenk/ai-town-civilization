@@ -1,0 +1,866 @@
+import {
+  ERAS,
+  GATHER_TECH,
+  ITEMS,
+  RECIPES,
+  RECIPE_TECH,
+  RESOURCE_TYPES,
+  STRUCTURES,
+  STRUCTURE_TECH,
+  TECHS,
+  TechId,
+  bestToolMultiplier,
+  canBuildStructure,
+  canGatherResource,
+  canUseRecipe,
+  isItemId,
+  isRecipeId,
+  isStructureTypeId,
+  isTechId,
+  missingItems,
+  missingPrerequisites,
+  techMultiplier,
+  ItemId,
+  StructureTypeId,
+  ResourceTypeId,
+} from '../../data/techTree';
+import {
+  COLLABORATION_MULTIPLIER,
+  FIRE_FUEL_PER_WOOD_MS,
+  MAX_ENERGY,
+  MAX_FIRE_FUEL_MS,
+  MAX_GATHER_BATCH,
+  MAX_STRUCTURES,
+  REACH_DISTANCE,
+  RESEARCH_COOLDOWN_MS,
+  RESEARCH_ENERGY_COST,
+  RESEARCH_POINTS_PER_ACTION,
+  TEACH_ENERGY_COST,
+  TEACH_POINTS_PER_SESSION,
+  WELL_FED_RESEARCH_MULTIPLIER,
+} from '../constants';
+import { distance } from '../util/geometry';
+import { Point } from '../util/types';
+import {
+  ActionResult,
+  addItems,
+  describeItems,
+  energyFactor,
+  fail,
+  hasItems,
+  inReach,
+  inventoryFitProblem,
+  knownTechs,
+  knows,
+  ok,
+  removeItems,
+  round1,
+  techName,
+} from './civRules';
+import { ResourceNode, Structure, tileIsOpen } from './civilization';
+import type { Game } from './game';
+import { GameId, parseGameId } from './ids';
+import { blocked, movePlayer } from './movement';
+import type { Player } from './player';
+
+// The civilization game rules. Every function validates its inputs against the current
+// world state and either applies the action or returns a reason it was rejected; none of
+// them throw for bad input. Callers decide whether a rejection is an error (human UI) or
+// feedback (agents, via their scratchpad).
+//
+// Location-bound actions (gather, craft at a structure, build) start a `task`: the player
+// walks over if needed, then `civTick` advances the work over time.
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+export function inConversation(game: Game, player: Player) {
+  const conversation = game.world.playerConversation(player);
+  return conversation?.participants.get(player.id)?.status.kind === 'participating'
+    ? conversation
+    : undefined;
+}
+
+function tryParse<T extends 'resources' | 'structures' | 'players'>(type: T, id: string) {
+  try {
+    return parseGameId(type, id);
+  } catch {
+    return undefined;
+  }
+}
+
+export function isLit(structure: Structure, now: number) {
+  return structure.type !== 'campfire' || (structure.fuelUntil ?? 0) > now;
+}
+
+/** Nearest structure of a type (lit, for campfires), or undefined. */
+export function nearestStructure(
+  game: Game,
+  from: Point,
+  type: StructureTypeId,
+  now: number,
+): Structure | undefined {
+  let best: Structure | undefined;
+  let bestDistance = Infinity;
+  for (const s of game.world.structures.values()) {
+    if (s.type !== type || !isLit(s, now)) continue;
+    const d = distance(from, s);
+    if (d < bestDistance) {
+      best = s;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+export function structureReach(structure: Structure) {
+  return Math.max(REACH_DISTANCE, STRUCTURES[structure.type].useRadius);
+}
+
+/**
+ * Starts walking within `reach` of `target`. Returns 'here' if already in reach,
+ * 'walking' if a move was started, or a failure.
+ */
+export function walkWithinReach(
+  game: Game,
+  now: number,
+  player: Player,
+  target: Point,
+  reach: number,
+  canStandOnTarget: boolean,
+): 'here' | 'walking' | ActionResult {
+  if (inReach(player, target, reach)) {
+    return 'here';
+  }
+  const r = Math.ceil(reach);
+  const candidates: Point[] = [];
+  for (let dx = -r; dx <= r; dx++) {
+    for (let dy = -r; dy <= r; dy++) {
+      const tile = { x: target.x + dx, y: target.y + dy };
+      if (dx === 0 && dy === 0 && !canStandOnTarget) continue;
+      if (distance(tile, target) > reach) continue;
+      if (blocked(game, now, tile, player.id)) continue;
+      candidates.push(tile);
+    }
+  }
+  if (candidates.length === 0) {
+    return fail(`There's no open ground next to (${target.x}, ${target.y}) to stand on.`);
+  }
+  candidates.sort((a, b) => distance(a, player.position) - distance(b, player.position));
+  try {
+    movePlayer(game, now, player, candidates[0]);
+  } catch (e: any) {
+    return fail(e.message);
+  }
+  return 'walking';
+}
+
+function cancelTask(game: Game, player: Player, why: string) {
+  if (!player.task) return;
+  game.logOutcome(player.id, { kind: 'observation', action: player.task.kind, text: why });
+  delete player.task;
+}
+
+function researchMultiplier(game: Game, player: Player, now: number) {
+  const wellFed = (player.wellFedUntil ?? 0) > now ? WELL_FED_RESEARCH_MULTIPLIER : 1;
+  return (
+    techMultiplier(knownTechs(game.world, player), 'researchSpeed') * wellFed * energyFactor(player)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Gathering
+// ---------------------------------------------------------------------------
+
+export type GatherSource =
+  | { kind: 'node'; node: ResourceNode; item: ItemId; position: Point }
+  | { kind: 'structure'; structure: Structure; item: ItemId; position: Point };
+
+export function findGatherSource(game: Game, targetId: string): GatherSource | undefined {
+  const nodeId = tryParse('resources', targetId);
+  if (nodeId) {
+    const node = game.world.resourceNodes.get(nodeId);
+    return node && { kind: 'node', node, item: RESOURCE_TYPES[node.type].yields, position: node };
+  }
+  const structureId = tryParse('structures', targetId);
+  if (structureId) {
+    const structure = game.world.structures.get(structureId);
+    const produces = structure && STRUCTURES[structure.type].produces;
+    return produces && { kind: 'structure', structure: structure!, item: produces.item, position: structure! };
+  }
+  return undefined;
+}
+
+export function sourceAvailable(source: GatherSource) {
+  return source.kind === 'node'
+    ? source.node.available
+    : Math.floor(source.structure.stock ?? 0);
+}
+
+/** Why `player` can't gather from `source` right now, or null if they can. */
+export function gatherProblem(game: Game, player: Player, source: GatherSource): string | null {
+  if (source.kind === 'node') {
+    const type = source.node.type;
+    const def = RESOURCE_TYPES[type];
+    if (!canGatherResource(type, knownTechs(game.world, player))) {
+      const tech = GATHER_TECH.get(type)!;
+      return `You don't know how to work a ${def.name.toLowerCase()} yet; that takes ${techName(tech)}.`;
+    }
+    if (def.requiresTool && bestToolMultiplier(player.inventory, type) === 0) {
+      return `A ${def.name.toLowerCase()} can't be worked by hand; carry a suitable tool (e.g. a pickaxe).`;
+    }
+  }
+  if (sourceAvailable(source) < 1) {
+    const name =
+      source.kind === 'node'
+        ? RESOURCE_TYPES[source.node.type].name
+        : STRUCTURES[source.structure.type].name;
+    return `The ${name.toLowerCase()} is exhausted for now; it will regrow over time.`;
+  }
+  return inventoryFitProblem(game.world, player, { [source.item]: 1 });
+}
+
+export function gatherDurationMs(game: Game, player: Player, source: GatherSource) {
+  const known = knownTechs(game.world, player);
+  let base = 2500;
+  let tool = 1;
+  if (source.kind === 'node') {
+    const type: ResourceTypeId = source.node.type;
+    base = RESOURCE_TYPES[type].gatherMs;
+    tool = Math.max(1, bestToolMultiplier(player.inventory, type));
+  }
+  return base / (tool * techMultiplier(known, 'gatherSpeed') * energyFactor(player));
+}
+
+export function startGather(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { targetId: string; quantity?: number },
+): ActionResult {
+  if (inConversation(game, player)) {
+    return fail(`You're in a conversation; finish it before gathering.`);
+  }
+  const source = findGatherSource(game, args.targetId);
+  if (!source) {
+    return fail(`There's nothing to gather at "${args.targetId}". Pick a resource from the nearby list.`);
+  }
+  const problem = gatherProblem(game, player, source);
+  if (problem) return fail(problem);
+  const quantity = Math.max(1, Math.min(MAX_GATHER_BATCH, Math.floor(args.quantity ?? 5)));
+
+  const canStandOn = source.kind === 'node' || !STRUCTURES[source.structure.type].blocksMovement;
+  const walk = walkWithinReach(game, now, player, source.position, REACH_DISTANCE, canStandOn);
+  if (typeof walk !== 'string') return walk;
+
+  if (player.task) cancelTask(game, player, `Stopped ${player.task.kind} to gather instead.`);
+  player.task = {
+    kind: 'gather',
+    targetId: args.targetId,
+    started: now,
+    nextUnitAt: walk === 'here' ? now + gatherDurationMs(game, player, source) : 0,
+    remaining: quantity,
+    gathered: 0,
+  };
+  const itemName = ITEMS[source.item].name.toLowerCase();
+  return ok(
+    walk === 'here'
+      ? `Gathering up to ${quantity} ${itemName}.`
+      : `Walking over to gather up to ${quantity} ${itemName}.`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Crafting
+// ---------------------------------------------------------------------------
+
+/** Why `player` can't craft `recipeId` (ignoring location), or null if they can. */
+export function craftProblem(game: Game, player: Player, recipeId: string, now: number): string | null {
+  if (!isRecipeId(recipeId)) {
+    return `"${recipeId}" isn't a known recipe.`;
+  }
+  const recipe = RECIPES[recipeId];
+  if (!canUseRecipe(recipeId, knownTechs(game.world, player))) {
+    return `You don't know how to ${recipe.name.toLowerCase()} yet; that takes ${techName(RECIPE_TECH.get(recipeId)!)}.`;
+  }
+  const missing = missingItems(player.inventory, recipe.inputs);
+  if (missing.length > 0) {
+    return `To ${recipe.name.toLowerCase()} you still need ${describeItems(missing)}.`;
+  }
+  if (
+    recipe.requiresToolOneOf &&
+    !recipe.requiresToolOneOf.some((t) => (player.inventory[t] ?? 0) > 0)
+  ) {
+    return `To ${recipe.name.toLowerCase()} you need to carry one of: ${recipe.requiresToolOneOf
+      .map((t) => ITEMS[t].name.toLowerCase())
+      .join(', ')}.`;
+  }
+  if (recipe.requiresStructure && !nearestStructure(game, player.position, recipe.requiresStructure, now)) {
+    const s = recipe.requiresStructure;
+    return `To ${recipe.name.toLowerCase()} you need a ${s === 'campfire' ? 'lit campfire' : STRUCTURES[s].name.toLowerCase()}, and there isn't one${
+      STRUCTURE_TECH.get(s) ? ` (building one takes ${techName(STRUCTURE_TECH.get(s)!)})` : ''
+    }.`;
+  }
+  return inventoryFitProblem(
+    game.world,
+    player,
+    { [recipe.output.item]: recipe.output.quantity },
+    recipe.inputs,
+  );
+}
+
+export function startCraft(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { recipeId: string },
+): ActionResult {
+  if (inConversation(game, player)) {
+    return fail(`You're in a conversation; finish it before crafting.`);
+  }
+  const problem = craftProblem(game, player, args.recipeId, now);
+  if (problem) return fail(problem);
+  const recipe = RECIPES[args.recipeId as keyof typeof RECIPES];
+
+  let structure: Structure | undefined;
+  let walk: 'here' | 'walking' = 'here';
+  if (recipe.requiresStructure) {
+    structure = nearestStructure(game, player.position, recipe.requiresStructure, now)!;
+    const result = walkWithinReach(
+      game,
+      now,
+      player,
+      structure,
+      structureReach(structure),
+      !STRUCTURES[structure.type].blocksMovement,
+    );
+    if (typeof result !== 'string') return result;
+    walk = result;
+  }
+  if (player.task) cancelTask(game, player, `Stopped ${player.task.kind} to craft instead.`);
+  player.task = {
+    kind: 'craft',
+    recipeId: args.recipeId,
+    structureId: structure?.id,
+    started: now,
+    until: walk === 'here' ? now + recipe.craftMs / energyFactor(player) : 0,
+  };
+  return ok(walk === 'here' ? `Started: ${recipe.name}.` : `Walking to the ${STRUCTURES[structure!.type].name.toLowerCase()} to ${recipe.name.toLowerCase()}.`);
+}
+
+/** Applies a finished craft. Re-checks everything since time has passed. */
+export function completeCraft(game: Game, now: number, player: Player, recipeId: string): ActionResult {
+  const problem = craftProblem(game, player, recipeId, now);
+  if (problem) return fail(problem);
+  const recipe = RECIPES[recipeId as keyof typeof RECIPES];
+  removeItems(player.inventory, recipe.inputs);
+  addItems(player.inventory, { [recipe.output.item]: recipe.output.quantity });
+  return ok(`Made ${describeItems({ [recipe.output.item]: recipe.output.quantity })}.`);
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+const NEIGHBORS4 = [
+  { dx: 1, dy: 0 },
+  { dx: -1, dy: 0 },
+  { dx: 0, dy: 1 },
+  { dx: 0, dy: -1 },
+];
+
+/**
+ * Whether a structure may be placed at (x, y). Rules:
+ * - on an open map tile inside the map's outer ring, not on a node or another structure;
+ * - movement-blocking structures need a clear 1-tile perimeter: no other blocking
+ *   structure, resource node or player adjacent (so nothing is walled in and nobody is
+ *   built over);
+ * - a blocking structure must not disconnect the walkable tiles around it.
+ */
+/** The parts of the game placement checks need, so prompts can suggest sites too. */
+export type PlacementView = Pick<Game, 'worldMap' | 'world' | 'structureBlocks'>;
+
+export function placementProblem(
+  game: PlacementView,
+  now: number,
+  type: StructureTypeId,
+  x: number,
+  y: number,
+  // The builder stands beside the site while working, so they don't count as in the way.
+  builderId?: GameId<'players'>,
+): string | null {
+  const map = game.worldMap;
+  if (!Number.isInteger(x) || !Number.isInteger(y)) {
+    return `Build sites must be whole tile coordinates, not (${x}, ${y}).`;
+  }
+  if (x < 1 || y < 1 || x >= map.width - 1 || y >= map.height - 1) {
+    return `(${x}, ${y}) is off the map or on its edge; the map is ${map.width}x${map.height}.`;
+  }
+  if (!tileIsOpen(map, x, y)) {
+    return `(${x}, ${y}) is solid ground (a wall, tree line or water); pick an open tile.`;
+  }
+  for (const s of game.world.structures.values()) {
+    if (s.x === x && s.y === y) return `There's already a ${STRUCTURES[s.type].name.toLowerCase()} at (${x}, ${y}).`;
+  }
+  for (const n of game.world.resourceNodes.values()) {
+    if (n.x === x && n.y === y) return `(${x}, ${y}) is a ${RESOURCE_TYPES[n.type].name.toLowerCase()}; build beside it instead.`;
+  }
+  if (!STRUCTURES[type].blocksMovement) {
+    return null;
+  }
+  const adjacent = (p: { x: number; y: number }) =>
+    Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) <= 1;
+  for (const s of game.world.structures.values()) {
+    if (STRUCTURES[s.type].blocksMovement && adjacent(s)) {
+      return `Too close to the ${STRUCTURES[s.type].name.toLowerCase()} at (${s.x}, ${s.y}); leave a walkable tile between buildings.`;
+    }
+  }
+  for (const n of game.world.resourceNodes.values()) {
+    if (adjacent(n)) {
+      return `Too close to the ${RESOURCE_TYPES[n.type].name.toLowerCase()} at (${n.x}, ${n.y}); people need room to reach it.`;
+    }
+  }
+  for (const p of game.world.players.values()) {
+    if (p.id === builderId) {
+      if (Math.floor(p.position.x) === x && Math.floor(p.position.y) === y) {
+        return `You're standing on the build site; step beside it.`;
+      }
+      continue;
+    }
+    if (Math.max(Math.abs(p.position.x - x), Math.abs(p.position.y - y)) < 1.5) {
+      return `Someone is standing at or next to (${x}, ${y}).`;
+    }
+  }
+  if (!staysConnected(game, x, y)) {
+    return `Building at (${x}, ${y}) would cut off the paths around it.`;
+  }
+  return null;
+}
+
+/** True if the open tiles around (x, y) can still reach each other once it's blocked. */
+function staysConnected(game: PlacementView, x: number, y: number): boolean {
+  const map = game.worldMap;
+  const walkable = (tx: number, ty: number) =>
+    !(tx === x && ty === y) && tileIsOpen(map, tx, ty) && !game.structureBlocks(tx, ty);
+  const sides = NEIGHBORS4.map(({ dx, dy }) => ({ x: x + dx, y: y + dy })).filter((p) =>
+    walkable(p.x, p.y),
+  );
+  if (sides.length <= 1) return true;
+  const key = (tx: number, ty: number) => tx * map.height + ty;
+  const targets = new Set(sides.slice(1).map((p) => key(p.x, p.y)));
+  const seen = new Set([key(sides[0].x, sides[0].y)]);
+  const queue = [sides[0]];
+  while (queue.length > 0 && targets.size > 0) {
+    const cur = queue.pop()!;
+    targets.delete(key(cur.x, cur.y));
+    for (const { dx, dy } of NEIGHBORS4) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const k = key(nx, ny);
+      if (seen.has(k) || !walkable(nx, ny)) continue;
+      seen.add(k);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+  return targets.size === 0;
+}
+
+/** Why `player` can't build `type` at (x, y), or null if they can. */
+export function buildProblem(
+  game: Game,
+  now: number,
+  player: Player,
+  type: string,
+  x: number,
+  y: number,
+): string | null {
+  if (!isStructureTypeId(type)) {
+    return `"${type}" isn't a known kind of structure.`;
+  }
+  const def = STRUCTURES[type];
+  if (!canBuildStructure(type, knownTechs(game.world, player))) {
+    return `You don't know how to build a ${def.name.toLowerCase()} yet; that takes ${techName(STRUCTURE_TECH.get(type)!)}.`;
+  }
+  if (game.world.structures.size >= MAX_STRUCTURES) {
+    return `The town can't support more than ${MAX_STRUCTURES} structures.`;
+  }
+  const missing = missingItems(player.inventory, def.cost);
+  if (missing.length > 0) {
+    return `To build a ${def.name.toLowerCase()} you still need ${describeItems(missing)}.`;
+  }
+  return placementProblem(game, now, type, x, y, player.id);
+}
+
+export function startBuild(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { structureType: string; x: number; y: number },
+): ActionResult {
+  if (inConversation(game, player)) {
+    return fail(`You're in a conversation; finish it before building.`);
+  }
+  const problem = buildProblem(game, now, player, args.structureType, args.x, args.y);
+  if (problem) return fail(problem);
+  const type = args.structureType as StructureTypeId;
+  const def = STRUCTURES[type];
+  const site = { x: args.x, y: args.y };
+  const walk = walkWithinReach(game, now, player, site, REACH_DISTANCE, !def.blocksMovement);
+  if (typeof walk !== 'string') return walk;
+  if (player.task) cancelTask(game, player, `Stopped ${player.task.kind} to build instead.`);
+  player.task = {
+    kind: 'build',
+    structureType: type,
+    x: site.x,
+    y: site.y,
+    started: now,
+    until: walk === 'here' ? now + def.buildMs / energyFactor(player) : 0,
+  };
+  return ok(
+    walk === 'here'
+      ? `Building a ${def.name.toLowerCase()} at (${site.x}, ${site.y}).`
+      : `Walking to (${site.x}, ${site.y}) to build a ${def.name.toLowerCase()}.`,
+  );
+}
+
+export function completeBuild(
+  game: Game,
+  now: number,
+  player: Player,
+  type: string,
+  x: number,
+  y: number,
+): ActionResult {
+  // Re-check everything: materials or the site may have changed while working.
+  const problem = buildProblem(game, now, player, type, x, y);
+  if (problem) return fail(problem);
+  const structureType = type as StructureTypeId;
+  const def = STRUCTURES[structureType];
+  removeItems(player.inventory, def.cost);
+  const structure = new Structure({
+    id: game.allocId('structures'),
+    type: structureType,
+    x,
+    y,
+    builtBy: player.id,
+    builtAt: now,
+    fuelUntil: def.fuelMs !== undefined ? now + def.fuelMs : undefined,
+    contents: def.storageWeight !== undefined ? {} : undefined,
+    stock: def.produces ? 0 : undefined,
+  });
+  game.world.structures.set(structure.id, structure);
+  game.invalidateStructureCache();
+  game.recordCivEvent({ kind: 'built', playerId: player.id, structureType, time: now });
+
+  let message = `Built a ${def.name.toLowerCase()} at (${x}, ${y}).`;
+  if (def.broadcastsKnowledge) {
+    const added = [...player.knownTech].filter(
+      (t): t is TechId => isTechId(t) && !game.world.civ.publicKnowledge.has(t),
+    );
+    for (const t of added) game.world.civ.publicKnowledge.add(t);
+    if (added.length > 0) {
+      game.recordCivEvent({ kind: 'broadcast', playerId: player.id, structureType, time: now });
+      message += ` Everyone in town can now learn: ${added.map(techName).join(', ')}.`;
+    }
+  }
+  return ok(message);
+}
+
+// ---------------------------------------------------------------------------
+// Fire & storage
+// ---------------------------------------------------------------------------
+
+function structureInReach(game: Game, player: Player, structureId: string) {
+  const id = tryParse('structures', structureId);
+  const structure = id && game.world.structures.get(id);
+  if (!structure) return fail(`There's no structure "${structureId}".`);
+  if (!inReach(player, structure, structureReach(structure))) {
+    return fail(`You need to be next to the ${STRUCTURES[structure.type].name.toLowerCase()} at (${structure.x}, ${structure.y}) first.`);
+  }
+  return structure;
+}
+
+export function tendFire(game: Game, now: number, player: Player, args: { structureId: string }): ActionResult {
+  const structure = structureInReach(game, player, args.structureId);
+  if (!(structure instanceof Structure)) return structure;
+  if (structure.type !== 'campfire') return fail(`Only campfires take fuel.`);
+  if ((player.inventory.wood ?? 0) < 1) return fail(`You need wood to feed the fire.`);
+  const burningUntil = Math.max(now, structure.fuelUntil ?? now);
+  if (burningUntil - now >= MAX_FIRE_FUEL_MS) return fail(`The fire is already well stocked.`);
+  removeItems(player.inventory, { wood: 1 });
+  structure.fuelUntil = Math.min(now + MAX_FIRE_FUEL_MS, burningUntil + FIRE_FUEL_PER_WOOD_MS);
+  return ok(`The fire will burn for about ${Math.round((structure.fuelUntil - now) / 60_000)} more minutes.`);
+}
+
+export function transferItems(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { structureId: string; direction: 'deposit' | 'withdraw'; itemId: string; quantity: number },
+): ActionResult {
+  const structure = structureInReach(game, player, args.structureId);
+  if (!(structure instanceof Structure)) return structure;
+  const capacity = STRUCTURES[structure.type].storageWeight;
+  if (capacity === undefined || !structure.contents) {
+    return fail(`A ${STRUCTURES[structure.type].name.toLowerCase()} doesn't store things.`);
+  }
+  if (!isItemId(args.itemId)) return fail(`"${args.itemId}" isn't a known item.`);
+  const quantity = Math.floor(args.quantity);
+  if (quantity < 1) return fail(`Quantity must be at least 1.`);
+  const item = args.itemId;
+  const counts = { [item]: quantity };
+  if (args.direction === 'deposit') {
+    if ((player.inventory[item] ?? 0) < quantity) return fail(`You don't have ${describeItems(counts)}.`);
+    const stored = Object.entries(structure.contents).reduce(
+      (w, [i, q]) => w + (isItemId(i) ? ITEMS[i].weight * q : 0),
+      0,
+    );
+    if (stored + ITEMS[item].weight * quantity > capacity) {
+      return fail(`The ${STRUCTURES[structure.type].name.toLowerCase()} is too full.`);
+    }
+    removeItems(player.inventory, counts);
+    addItems(structure.contents, counts);
+    return ok(`Stored ${describeItems(counts)}.`);
+  }
+  if ((structure.contents[item] ?? 0) < quantity) {
+    return fail(`The ${STRUCTURES[structure.type].name.toLowerCase()} doesn't hold ${describeItems(counts)}.`);
+  }
+  const fit = inventoryFitProblem(game.world, player, counts);
+  if (fit) return fail(fit);
+  removeItems(structure.contents, counts);
+  addItems(player.inventory, counts);
+  return ok(`Took ${describeItems(counts)}.`);
+}
+
+// ---------------------------------------------------------------------------
+// Eating
+// ---------------------------------------------------------------------------
+
+export function consumeItem(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { itemId: string; quantity?: number },
+): ActionResult {
+  if (!isItemId(args.itemId)) return fail(`"${args.itemId}" isn't a known item.`);
+  const food = ITEMS[args.itemId].food;
+  if (!food) return fail(`${ITEMS[args.itemId].name} isn't edible.`);
+  const quantity = Math.max(1, Math.min(5, Math.floor(args.quantity ?? 1)));
+  if ((player.inventory[args.itemId] ?? 0) < quantity) {
+    return fail(`You don't have ${describeItems({ [args.itemId]: quantity })}.`);
+  }
+  removeItems(player.inventory, { [args.itemId]: quantity });
+  player.energy = Math.min(MAX_ENERGY, player.energy + food.energy * quantity);
+  player.hunger = Math.max(0, player.hunger - food.hunger * quantity);
+  if (food.wellFedMs) {
+    player.wellFedUntil = Math.max(player.wellFedUntil ?? 0, now) + food.wellFedMs * quantity;
+  }
+  return ok(
+    `Ate ${describeItems({ [args.itemId]: quantity })}: energy ${round1(player.energy)}, hunger ${round1(player.hunger)}${
+      food.wellFedMs ? ', and your mind feels sharp' : ''
+    }.`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Research, collaboration, teaching
+// ---------------------------------------------------------------------------
+
+/** Why `player` can't work on `techId` right now, or null. */
+function researchProblem(game: Game, now: number, player: Player, techId: string): string | null {
+  if (!isTechId(techId)) return `"${techId}" isn't an idea anyone has a name for. Pick from the techs you could research.`;
+  if (knows(game.world, player, techId)) return `Already understood: ${techName(techId)}.`;
+  const missing = missingPrerequisites(techId, knownTechs(game.world, player));
+  if (missing.length > 0) {
+    return `${techName(techId)} builds on ideas not yet understood: ${missing.map(techName).join(', ')}.`;
+  }
+  if (player.lastResearchAt !== undefined && now < player.lastResearchAt + RESEARCH_COOLDOWN_MS) {
+    return `Still mulling over the last idea; wait ${Math.ceil((player.lastResearchAt + RESEARCH_COOLDOWN_MS - now) / 1000)}s.`;
+  }
+  if (player.energy < RESEARCH_ENERGY_COST) {
+    return `Too exhausted to think clearly; eat first.`;
+  }
+  return null;
+}
+
+/**
+ * Adds research points and, if the theory is complete and the prototype materials are
+ * carried, makes the breakthrough. Returns a message describing what happened.
+ */
+function applyResearchPoints(game: Game, now: number, player: Player, techId: TechId, points: number): string {
+  const tech = TECHS[techId];
+  const before = player.researchProgress[techId] ?? 0;
+  const progress = Math.min(tech.requiredCognitiveProgress, before + points);
+  player.researchProgress[techId] = Math.round(progress * 100) / 100;
+  if (progress < tech.requiredCognitiveProgress) {
+    return `${techName(techId)}: ${Math.round(progress)}/${tech.requiredCognitiveProgress} understood.`;
+  }
+  const missing = missingItems(player.inventory, tech.requiredResources);
+  if (missing.length > 0) {
+    return `${techName(techId)}: the theory is complete; to prove it, build a prototype with ${describeItems(missing)} more.`;
+  }
+  removeItems(player.inventory, tech.requiredResources);
+  return learnTech(game, now, player, techId, 'invented');
+}
+
+/** Gives `player` a tech, recording a town-wide breakthrough / era change if it's new. */
+export function learnTech(
+  game: Game,
+  now: number,
+  player: Player,
+  techId: TechId,
+  how: 'invented' | 'taught' | 'debug',
+  teacher?: Player,
+): string {
+  player.knownTech.add(techId);
+  delete player.researchProgress[techId];
+  const civ = game.world.civ;
+  if (civ.discovered.has(techId)) {
+    return how === 'taught'
+      ? `Learned ${techName(techId)}.`
+      : `Independently worked out ${techName(techId)}.`;
+  }
+  const eraBefore = civ.era;
+  civ.discovered.set(techId, { by: teacher?.id ?? player.id, at: now });
+  // `teach` records its own event and debug unlocks stay quiet; only inventions are
+  // breakthroughs.
+  if (how === 'invented') {
+    game.recordCivEvent({ kind: 'breakthrough', playerId: player.id, techId, time: now });
+  }
+  const eraAfter = civ.era;
+  if (eraAfter !== eraBefore) {
+    game.recordCivEvent({ kind: 'era', playerId: player.id, era: eraAfter, techId, time: now });
+    return `BREAKTHROUGH: ${techName(techId)}! The town enters a new era: ${ERAS[eraAfter].name}.`;
+  }
+  return `BREAKTHROUGH: ${techName(techId)}!`;
+}
+
+export function research(game: Game, now: number, player: Player, args: { techId: string }): ActionResult {
+  const problem = researchProblem(game, now, player, args.techId);
+  if (problem) return fail(problem);
+  const techId = args.techId as TechId;
+  player.lastResearchAt = now;
+  player.energy -= RESEARCH_ENERGY_COST;
+  const points = RESEARCH_POINTS_PER_ACTION * researchMultiplier(game, player, now);
+  return ok(applyResearchPoints(game, now, player, techId, points));
+}
+
+function sharedConversation(game: Game, a: Player, b: Player) {
+  const conversation = inConversation(game, a);
+  if (!conversation || conversation.participants.get(b.id)?.status.kind !== 'participating') {
+    return undefined;
+  }
+  return conversation;
+}
+
+function findPartner(game: Game, player: Player, partnerId: string) {
+  const id = tryParse('players', partnerId);
+  const partner = id && game.world.players.get(id);
+  if (!partner) return fail(`There's nobody called "${partnerId}" here.`);
+  if (partner.id === player.id) return fail(`You can't do that with yourself.`);
+  if (!sharedConversation(game, player, partner)) {
+    return fail(`You can only do that with someone you're currently talking to.`);
+  }
+  return partner;
+}
+
+export function collaborate(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { partnerId: string; techId: string },
+): ActionResult {
+  const partner = findPartner(game, player, args.partnerId);
+  if ('ok' in partner) return partner;
+  if (isTechId(args.techId)) {
+    if (knows(game.world, partner, args.techId) && !knows(game.world, player, args.techId)) {
+      return fail(`Your partner already understands ${techName(args.techId)}; ask them to teach it to you instead.`);
+    }
+    if (knows(game.world, player, args.techId) && !knows(game.world, partner, args.techId)) {
+      return fail(`You already understand ${techName(args.techId)}; teach it to your partner instead.`);
+    }
+  }
+  const own = researchProblem(game, now, player, args.techId);
+  if (own) return fail(own);
+  const theirs = researchProblem(game, now, partner, args.techId);
+  if (theirs) return fail(`Your partner can't work on it: ${theirs}`);
+
+  const techId = args.techId as TechId;
+  const messages = [];
+  for (const p of [player, partner]) {
+    p.lastResearchAt = now;
+    p.energy -= RESEARCH_ENERGY_COST;
+    const points = RESEARCH_POINTS_PER_ACTION * COLLABORATION_MULTIPLIER * researchMultiplier(game, p, now);
+    messages.push(applyResearchPoints(game, now, p, techId, points));
+  }
+  game.logOutcome(partner.id, { kind: 'success', action: 'collaborate', text: `Worked on it together: ${messages[1]}` });
+  return ok(`Worked on it together. You: ${messages[0]} Partner: ${messages[1]}`);
+}
+
+export function teach(
+  game: Game,
+  now: number,
+  teacher: Player,
+  args: { learnerId: string; techId: string },
+): ActionResult {
+  const learner = findPartner(game, teacher, args.learnerId);
+  if ('ok' in learner) return learner;
+  if (!isTechId(args.techId)) return fail(`"${args.techId}" isn't a known idea.`);
+  const techId = args.techId;
+  if (!knows(game.world, teacher, techId)) return fail(`You can't teach ${techName(techId)}; you don't understand it yourself.`);
+  if (knows(game.world, learner, techId)) return fail(`Your partner already understands ${techName(techId)}.`);
+  const missing = missingPrerequisites(techId, knownTechs(game.world, learner));
+  if (missing.length > 0) {
+    return fail(`Your partner needs to understand ${missing.map(techName).join(', ')} before ${techName(techId)} will make sense.`);
+  }
+  if (teacher.lastResearchAt !== undefined && now < teacher.lastResearchAt + RESEARCH_COOLDOWN_MS) {
+    return fail(`Give the last lesson a moment to sink in; wait a few seconds.`);
+  }
+  teacher.lastResearchAt = now;
+  teacher.energy = Math.max(0, teacher.energy - TEACH_ENERGY_COST);
+  const tech = TECHS[techId];
+  const points =
+    TEACH_POINTS_PER_SESSION *
+    techMultiplier(knownTechs(game.world, teacher), 'teachSpeed') *
+    energyFactor(learner);
+  const progress = Math.min(tech.requiredCognitiveProgress, (learner.researchProgress[techId] ?? 0) + points);
+  if (progress >= tech.requiredCognitiveProgress) {
+    // Taught knowledge needs no prototype: the teacher already proved it works.
+    const message = learnTech(game, now, learner, techId, 'taught', teacher);
+    game.recordCivEvent({ kind: 'taught', playerId: learner.id, otherPlayerId: teacher.id, techId, time: now });
+    game.logOutcome(learner.id, { kind: 'success', action: 'learn', text: message });
+    return ok(`Your partner now understands ${techName(techId)}.`);
+  }
+  learner.researchProgress[techId] = Math.round(progress * 100) / 100;
+  const text = `${techName(techId)}: ${Math.round(progress)}/${tech.requiredCognitiveProgress} understood after a lesson.`;
+  game.logOutcome(learner.id, { kind: 'success', action: 'learn', text });
+  return ok(`Taught part of ${techName(techId)}; ${text}`);
+}
+
+// ---------------------------------------------------------------------------
+// Reflexes
+// ---------------------------------------------------------------------------
+
+const REFLEX_HUNGER = 70;
+const REFLEX_ENERGY = 25;
+
+/**
+ * Eats the most nourishing food carried when starving or exhausted. Runs in the engine
+ * without an LLM call. Returns true if the player ate.
+ */
+export function survivalReflex(game: Game, now: number, player: Player): boolean {
+  if (player.hunger < REFLEX_HUNGER && player.energy > REFLEX_ENERGY) return false;
+  let best: ItemId | undefined;
+  for (const [item, qty] of Object.entries(player.inventory)) {
+    if (qty < 1 || !isItemId(item)) continue;
+    const food = ITEMS[item].food;
+    if (food && (!best || food.energy > ITEMS[best].food!.energy)) best = item;
+  }
+  if (!best) return false;
+  const result = consumeItem(game, now, player, { itemId: best, quantity: 1 });
+  if (result.ok) {
+    game.logOutcome(player.id, { kind: 'observation', action: 'eat', text: `Ate on instinct. ${result.message}` });
+  }
+  return result.ok;
+}

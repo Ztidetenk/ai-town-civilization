@@ -1,0 +1,333 @@
+import { Infer, ObjectType, v } from 'convex/values';
+import { GameId, parseGameId, playerId } from './ids';
+import {
+  RESOURCE_TYPES,
+  RESOURCE_TYPE_IDS,
+  ResourceTypeId,
+  StructureTypeId,
+  TechId,
+  isResourceTypeId,
+  isStructureTypeId,
+  isTechId,
+  townEra,
+} from '../../data/techTree';
+import type { WorldMap } from './worldMap';
+
+// Engine-side civilization state. Everything here lives in the `worlds` document and is
+// loaded and saved every step, so it only holds compact IDs, coordinates and numbers.
+// Names, descriptions and costs come from `data/techTree.ts`; free-form text (hypotheses,
+// research logs) lives in the `researchLogs` table.
+
+/** `item id -> count`. Item IDs are validated against `data/techTree.ts` by handlers. */
+export const inventory = v.record(v.string(), v.number());
+export type Inventory = Infer<typeof inventory>;
+
+/** A multi-tick action a player is busy with. Advanced by the civilization tick. */
+export const playerTask = v.union(
+  v.object({
+    kind: v.literal('gather'),
+    // A resource node ID, or a structure ID for structures that `produce` items.
+    targetId: v.string(),
+    started: v.number(),
+    // Game time when the next unit is gathered; 0 while still walking over.
+    nextUnitAt: v.number(),
+    // How many more units to gather before stopping, and how many so far.
+    remaining: v.number(),
+    gathered: v.number(),
+  }),
+  v.object({
+    kind: v.literal('craft'),
+    recipeId: v.string(),
+    // The structure the recipe needs, if any.
+    structureId: v.optional(v.string()),
+    started: v.number(),
+    // Completion time; 0 while still walking over.
+    until: v.number(),
+  }),
+  v.object({
+    kind: v.literal('build'),
+    structureType: v.string(),
+    x: v.number(),
+    y: v.number(),
+    started: v.number(),
+    // Completion time; 0 while still walking over.
+    until: v.number(),
+  }),
+);
+export type PlayerTask = Infer<typeof playerTask>;
+
+// Rows the engine queues in its step diff for `saveWorld` to insert (the engine itself
+// never writes tables). Shared by the diff validator and the table schemas.
+export const civEventFields = {
+  kind: v.union(
+    v.literal('breakthrough'),
+    v.literal('era'),
+    v.literal('taught'),
+    v.literal('built'),
+    v.literal('broadcast'),
+  ),
+  playerId: v.optional(playerId),
+  otherPlayerId: v.optional(playerId),
+  // Compact IDs from `data/techTree.ts`; the UI looks up names.
+  techId: v.optional(v.string()),
+  era: v.optional(v.string()),
+  structureType: v.optional(v.string()),
+  // Engine (game) time the event happened.
+  time: v.number(),
+};
+export type CivEvent = ObjectType<typeof civEventFields>;
+
+export const scratchpadEntryFields = {
+  playerId,
+  kind: v.union(v.literal('failure'), v.literal('success'), v.literal('observation')),
+  // The action name, e.g. `craft`.
+  action: v.string(),
+  text: v.string(),
+};
+export type ScratchpadEntry = ObjectType<typeof scratchpadEntryFields>;
+
+// ---------------------------------------------------------------------------
+// Resource nodes
+// ---------------------------------------------------------------------------
+
+export const serializedResourceNode = {
+  id: v.string(),
+  type: v.string(),
+  x: v.number(),
+  y: v.number(),
+  // Fractional so slow regeneration accumulates between whole units.
+  quantity: v.number(),
+};
+export type SerializedResourceNode = ObjectType<typeof serializedResourceNode>;
+
+export class ResourceNode {
+  id: GameId<'resources'>;
+  type: ResourceTypeId;
+  x: number;
+  y: number;
+  quantity: number;
+
+  constructor(serialized: SerializedResourceNode) {
+    if (!isResourceTypeId(serialized.type)) {
+      throw new Error(`Invalid resource type: ${serialized.type}`);
+    }
+    this.id = parseGameId('resources', serialized.id);
+    this.type = serialized.type;
+    this.x = serialized.x;
+    this.y = serialized.y;
+    this.quantity = serialized.quantity;
+  }
+
+  get maxQuantity() {
+    return RESOURCE_TYPES[this.type].maxQuantity;
+  }
+
+  /** Whole units available to gather right now. */
+  get available() {
+    return Math.floor(this.quantity);
+  }
+
+  regenerate(dtMs: number) {
+    if (this.quantity >= this.maxQuantity) return;
+    const perMs = RESOURCE_TYPES[this.type].regenPerMinute / 60_000;
+    this.quantity = Math.min(this.maxQuantity, this.quantity + perMs * dtMs);
+  }
+
+  serialize(): SerializedResourceNode {
+    // Round so sub-step float noise doesn't bloat the document.
+    return {
+      id: this.id,
+      type: this.type,
+      x: this.x,
+      y: this.y,
+      quantity: Math.round(this.quantity * 1000) / 1000,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Structures
+// ---------------------------------------------------------------------------
+
+export const serializedStructure = {
+  id: v.string(),
+  type: v.string(),
+  x: v.number(),
+  y: v.number(),
+  builtBy: playerId,
+  builtAt: v.number(),
+  // Campfires: game time when the fire goes out.
+  fuelUntil: v.optional(v.number()),
+  // Storage structures: shared contents.
+  contents: v.optional(inventory),
+  // Producing structures (farm plots): fractional stock that grows over time.
+  stock: v.optional(v.number()),
+};
+export type SerializedStructure = ObjectType<typeof serializedStructure>;
+
+export class Structure {
+  id: GameId<'structures'>;
+  type: StructureTypeId;
+  x: number;
+  y: number;
+  builtBy: GameId<'players'>;
+  builtAt: number;
+  fuelUntil?: number;
+  contents?: Inventory;
+  stock?: number;
+
+  constructor(serialized: SerializedStructure) {
+    if (!isStructureTypeId(serialized.type)) {
+      throw new Error(`Invalid structure type: ${serialized.type}`);
+    }
+    this.id = parseGameId('structures', serialized.id);
+    this.type = serialized.type;
+    this.x = serialized.x;
+    this.y = serialized.y;
+    this.builtBy = parseGameId('players', serialized.builtBy);
+    this.builtAt = serialized.builtAt;
+    this.fuelUntil = serialized.fuelUntil;
+    this.contents = serialized.contents;
+    this.stock = serialized.stock;
+  }
+
+  serialize(): SerializedStructure {
+    return {
+      id: this.id,
+      type: this.type,
+      x: this.x,
+      y: this.y,
+      builtBy: this.builtBy,
+      builtAt: this.builtAt,
+      fuelUntil: this.fuelUntil,
+      contents: this.contents,
+      stock: this.stock === undefined ? undefined : Math.round(this.stock * 1000) / 1000,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Town-wide knowledge
+// ---------------------------------------------------------------------------
+
+export const serializedCivilization = {
+  // First breakthrough of each tech anywhere in town.
+  discovered: v.array(v.object({ techId: v.string(), by: playerId, at: v.number() })),
+  // Techs broadcast by monuments/libraries: every player knows these.
+  publicKnowledge: v.array(v.string()),
+  // Set once resource nodes have been seeded, so seeding is idempotent.
+  seeded: v.boolean(),
+};
+export type SerializedCivilization = ObjectType<typeof serializedCivilization>;
+
+export class Civilization {
+  discovered: Map<TechId, { by: GameId<'players'>; at: number }>;
+  publicKnowledge: Set<TechId>;
+  seeded: boolean;
+
+  constructor(serialized: SerializedCivilization) {
+    this.discovered = new Map();
+    for (const d of serialized.discovered) {
+      // Drop IDs that no longer exist in the tech tree rather than failing to load.
+      if (isTechId(d.techId)) {
+        this.discovered.set(d.techId, { by: parseGameId('players', d.by), at: d.at });
+      }
+    }
+    this.publicKnowledge = new Set(serialized.publicKnowledge.filter(isTechId));
+    this.seeded = serialized.seeded;
+  }
+
+  static empty(): Civilization {
+    return new Civilization({ discovered: [], publicKnowledge: [], seeded: false });
+  }
+
+  get era() {
+    return townEra(this.discovered.keys());
+  }
+
+  serialize(): SerializedCivilization {
+    return {
+      discovered: [...this.discovered.entries()].map(([techId, d]) => ({
+        techId,
+        by: d.by,
+        at: d.at,
+      })),
+      publicKnowledge: [...this.publicKnowledge],
+      seeded: this.seeded,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Seeding
+// ---------------------------------------------------------------------------
+
+/** Small deterministic PRNG so a given seed always produces the same map. */
+export function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** True if no object layer occupies the tile. */
+export function tileIsOpen(map: Pick<WorldMap, 'width' | 'height' | 'objectTiles'>, x: number, y: number) {
+  if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
+  return map.objectTiles.every((layer) => layer[x][y] === -1);
+}
+
+/** Minimum Chebyshev distance between seeded nodes, so they don't clump into walls. */
+const MIN_NODE_SPACING = 2;
+
+/**
+ * Picks open tiles for every resource type's `seedCount` nodes. Nodes stay off the map's
+ * outer ring and at least MIN_NODE_SPACING apart. If the map is too crowded, fewer nodes
+ * are placed rather than failing.
+ */
+export function generateResourceNodes(
+  map: Pick<WorldMap, 'width' | 'height' | 'objectTiles'>,
+  seed: number,
+  allocId: () => GameId<'resources'>,
+): ResourceNode[] {
+  const rng = mulberry32(seed);
+  const open: Array<{ x: number; y: number }> = [];
+  for (let x = 1; x < map.width - 1; x++) {
+    for (let y = 1; y < map.height - 1; y++) {
+      if (tileIsOpen(map, x, y)) open.push({ x, y });
+    }
+  }
+  // Fisher-Yates shuffle with the seeded RNG.
+  for (let i = open.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [open[i], open[j]] = [open[j], open[i]];
+  }
+  const placed: ResourceNode[] = [];
+  let cursor = 0;
+  for (const type of RESOURCE_TYPE_IDS) {
+    const def = RESOURCE_TYPES[type];
+    for (let n = 0; n < def.seedCount; n++) {
+      while (cursor < open.length) {
+        const tile = open[cursor++];
+        const tooClose = placed.some(
+          (p) => Math.max(Math.abs(p.x - tile.x), Math.abs(p.y - tile.y)) < MIN_NODE_SPACING,
+        );
+        if (tooClose) continue;
+        placed.push(
+          new ResourceNode({
+            id: allocId(),
+            type,
+            x: tile.x,
+            y: tile.y,
+            quantity: def.maxQuantity,
+          }),
+        );
+        break;
+      }
+    }
+  }
+  return placed;
+}

@@ -255,3 +255,41 @@ export const previousConversation = query({
     return null;
   },
 });
+
+// --- Civilization HUD ------------------------------------------------------------------
+
+// Most recent civilization events (breakthroughs, eras, teaching, construction), newest
+// first. The UI turns new ones into toasts and shows them as a timeline.
+export const civEvents = query({
+  args: { worldId: v.id('worlds') },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query('civEvents')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId))
+      .order('desc')
+      .take(20);
+  },
+});
+
+// What an agent has been thinking: its latest hypothesis, recent research notes, and its
+// short-term memory of action outcomes.
+export const agentMind = query({
+  args: { worldId: v.id('worlds'), playerId },
+  handler: async (ctx, args) => {
+    const logs = await ctx.db
+      .query('researchLogs')
+      .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .order('desc')
+      .take(10);
+    const scratchpad = await ctx.db
+      .query('agentScratchpad')
+      .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .order('desc')
+      .take(5);
+    return {
+      hypothesis: logs.find((l) => l.kind === 'hypothesis') ?? null,
+      research: logs.filter((l) => l.kind !== 'hypothesis').slice(0, 3),
+      scratchpad,
+    };
+  },
+});

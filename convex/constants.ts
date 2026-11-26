@@ -76,3 +76,67 @@ export const ENGINE_ACTION_DURATION = 30000;
 export const MAX_PATHFINDS_PER_STEP = 16;
 
 export const DEFAULT_NAME = 'Me';
+
+// ---------------------------------------------------------------------------
+// Civilization simulation
+// ---------------------------------------------------------------------------
+
+export const MAX_ENERGY = 100;
+export const MAX_HUNGER = 100;
+// Base max carry weight; carts and tech modifiers multiply it.
+export const MAX_CARRY_WEIGHT = 25;
+// Per minute of game time, before tech modifiers.
+export const HUNGER_PER_MINUTE = 2;
+export const ENERGY_DECAY_PER_MINUTE = 1;
+// Extra energy drain per minute while hunger is at MAX_HUNGER.
+export const STARVATION_ENERGY_PER_MINUTE = 4;
+// Research gets this much faster while well fed (after cooked food).
+export const WELL_FED_RESEARCH_MULTIPLIER = 1.5;
+
+// Upper bounds that keep the `worlds` document small.
+export const MAX_STRUCTURES = 48;
+export const MAX_INVENTORY_STACKS = 16;
+// Target size for the serialized world state; a test fails above this.
+export const WORLD_STATE_BUDGET_BYTES = 50_000;
+
+// Seed for deterministic resource-node placement on a fresh map.
+export const RESOURCE_SEED = 1337;
+
+// ---------------------------------------------------------------------------
+// LLM circuit breakers
+// ---------------------------------------------------------------------------
+
+// Minimum game time between an agent's LLM cognition calls.
+export const MIN_LLM_COOLDOWN_MS = 12_000;
+// Prompt context caps.
+export const MAX_PROMPT_MEMORIES = 3;
+export const MAX_PROMPT_ENTITIES = 5;
+// Rolling short-term memory (failures/outcomes) kept per agent.
+export const SCRATCHPAD_SIZE = 8;
+
+// ---------------------------------------------------------------------------
+// Civilization actions
+// ---------------------------------------------------------------------------
+
+// How close (in tiles) a player must be to a node/structure to work it.
+export const REACH_DISTANCE = 1.5;
+// Gathering stops after this many units unless asked for fewer.
+export const MAX_GATHER_BATCH = 10;
+// Extra energy burned per minute while gathering, crafting or building.
+export const WORK_ENERGY_PER_MINUTE = 3;
+// Below this energy, work, research and movement slow down.
+export const EXHAUSTED_ENERGY = 15;
+// Research: one deliberate "think" about a tech, before multipliers.
+export const RESEARCH_POINTS_PER_ACTION = 15;
+export const RESEARCH_COOLDOWN_MS = 10_000;
+export const RESEARCH_ENERGY_COST = 3;
+// Two agents reasoning together each gain this multiple of a solo attempt.
+export const COLLABORATION_MULTIPLIER = 1.5;
+// Points a learner gains from one teaching session, before the teacher's teachSpeed.
+export const TEACH_POINTS_PER_SESSION = 60;
+export const TEACH_ENERGY_COST = 1;
+// Each wood added to a campfire buys this much burn time, up to the cap.
+export const FIRE_FUEL_PER_WOOD_MS = 5 * 60_000;
+export const MAX_FIRE_FUEL_MS = 20 * 60_000;
+// Inputs that only internal (testing) mutations may send; `sendInput` rejects them.
+export const DEBUG_INPUT_PREFIX = 'debug';

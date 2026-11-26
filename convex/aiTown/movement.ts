@@ -7,6 +7,7 @@ import { Game } from './game';
 import { GameId } from './ids';
 import { Player } from './player';
 import { WorldMap } from './worldMap';
+import { speedMultiplier } from './civRules';
 
 type PathCandidate = {
   position: Point;
@@ -56,6 +57,8 @@ export function movePlayer(
 
 export function findRoute(game: Game, now: number, player: Player, destination: Point) {
   const minDistances: PathCandidate[][] = [];
+  // Tiles per second for this player (carts, transport tech, exhaustion).
+  const speed = movementSpeed * speedMultiplier(game.world, player);
   const explore = (current: PathCandidate): Array<PathCandidate> => {
     const { x, y } = current.position;
     const neighbors = [];
@@ -98,7 +101,7 @@ export function findRoute(game: Game, now: number, player: Player, destination: 
         position,
         facing,
         // Movement speed is in tiles per second.
-        t: current.t + (segmentLength / movementSpeed) * 1000,
+        t: current.t + (segmentLength / speed) * 1000,
         length,
         cost: length + remaining,
         prev: current,
@@ -165,10 +168,17 @@ export function blocked(game: Game, now: number, pos: Point, playerId?: GameId<'
   const otherPositions = [...game.world.players.values()]
     .filter((p) => p.id !== playerId)
     .map((p) => p.position);
-  return blockedWithPositions(pos, otherPositions, game.worldMap);
+  return blockedWithPositions(pos, otherPositions, game.worldMap, (x, y) =>
+    game.structureBlocks(x, y),
+  );
 }
 
-export function blockedWithPositions(position: Point, otherPositions: Point[], map: WorldMap) {
+export function blockedWithPositions(
+  position: Point,
+  otherPositions: Point[],
+  map: WorldMap,
+  structureBlocks?: (x: number, y: number) => boolean,
+) {
   if (isNaN(position.x) || isNaN(position.y)) {
     throw new Error(`NaN position in ${JSON.stringify(position)}`);
   }
@@ -179,6 +189,9 @@ export function blockedWithPositions(position: Point, otherPositions: Point[], m
     if (layer[Math.floor(position.x)][Math.floor(position.y)] !== -1) {
       return 'world blocked';
     }
+  }
+  if (structureBlocks?.(position.x, position.y)) {
+    return 'structure';
   }
   for (const otherPosition of otherPositions) {
     if (distance(otherPosition, position) < COLLISION_THRESHOLD) {

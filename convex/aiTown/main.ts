@@ -5,7 +5,7 @@ import { Game } from './game';
 import { internal } from '../_generated/api';
 import { sleep } from '../util/sleep';
 import { Id } from '../_generated/dataModel';
-import { ENGINE_ACTION_DURATION } from '../constants';
+import { DEBUG_INPUT_PREFIX, ENGINE_ACTION_DURATION } from '../constants';
 
 export async function createEngine(ctx: MutationCtx) {
   const now = Date.now();
@@ -136,6 +136,11 @@ export const sendInput = mutation({
     args: v.any(),
   },
   handler: async (ctx, args) => {
+    // Debug inputs (unlock eras, grant items) may only come from internal testing
+    // mutations, never from clients or agents.
+    if (args.name.startsWith(DEBUG_INPUT_PREFIX)) {
+      throw new Error(`Input ${args.name} can't be sent from a client`);
+    }
     return await insertInput(ctx, args.worldId, args.name as any, args.args);
   },
 });

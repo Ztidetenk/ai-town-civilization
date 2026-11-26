@@ -4,6 +4,14 @@ import { Player, serializedPlayer } from './player';
 import { Agent, serializedAgent } from './agent';
 import { GameId, parseGameId, playerId } from './ids';
 import { parseMap } from '../util/object';
+import {
+  Civilization,
+  ResourceNode,
+  Structure,
+  serializedCivilization,
+  serializedResourceNode,
+  serializedStructure,
+} from './civilization';
 
 export const historicalLocations = v.array(
   v.object({
@@ -18,6 +26,11 @@ export const serializedWorld = {
   players: v.array(v.object(serializedPlayer)),
   agents: v.array(v.object(serializedAgent)),
   historicalLocations: v.optional(historicalLocations),
+  // Civilization state. Optional so worlds created before this feature still load; they
+  // get filled in on the first save.
+  resourceNodes: v.optional(v.array(v.object(serializedResourceNode))),
+  structures: v.optional(v.array(v.object(serializedStructure))),
+  civ: v.optional(v.object(serializedCivilization)),
 };
 export type SerializedWorld = ObjectType<typeof serializedWorld>;
 
@@ -27,6 +40,9 @@ export class World {
   players: Map<GameId<'players'>, Player>;
   agents: Map<GameId<'agents'>, Agent>;
   historicalLocations?: Map<GameId<'players'>, ArrayBuffer>;
+  resourceNodes: Map<GameId<'resources'>, ResourceNode>;
+  structures: Map<GameId<'structures'>, Structure>;
+  civ: Civilization;
 
   constructor(serialized: SerializedWorld) {
     const { nextId, historicalLocations } = serialized;
@@ -35,6 +51,9 @@ export class World {
     this.conversations = parseMap(serialized.conversations, Conversation, (c) => c.id);
     this.players = parseMap(serialized.players, Player, (p) => p.id);
     this.agents = parseMap(serialized.agents, Agent, (a) => a.id);
+    this.resourceNodes = parseMap(serialized.resourceNodes ?? [], ResourceNode, (r) => r.id);
+    this.structures = parseMap(serialized.structures ?? [], Structure, (s) => s.id);
+    this.civ = serialized.civ ? new Civilization(serialized.civ) : Civilization.empty();
 
     if (historicalLocations) {
       this.historicalLocations = new Map();
@@ -54,6 +73,9 @@ export class World {
       conversations: [...this.conversations.values()].map((c) => c.serialize()),
       players: [...this.players.values()].map((p) => p.serialize()),
       agents: [...this.agents.values()].map((a) => a.serialize()),
+      resourceNodes: [...this.resourceNodes.values()].map((r) => r.serialize()),
+      structures: [...this.structures.values()].map((s) => s.serialize()),
+      civ: this.civ.serialize(),
       historicalLocations:
         this.historicalLocations &&
         [...this.historicalLocations.entries()].map(([playerId, location]) => ({

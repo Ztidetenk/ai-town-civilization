@@ -8,6 +8,13 @@ import { point } from '../util/types';
 import { Descriptions } from '../../data/characters';
 import { AgentDescription } from './agentDescription';
 import { Agent } from './agent';
+import { dispatchCivAction } from './civInputs';
+
+/** A teaching / joint-research move an agent attached to a conversation message. */
+export const conversationResearch = v.object({
+  kind: v.union(v.literal('teach'), v.literal('collaborate')),
+  techId: v.string(),
+});
 
 export const agentInputs = {
   finishRememberConversation: inputHandler({
@@ -81,6 +88,7 @@ export const agentInputs = {
       timestamp: v.number(),
       operationId: v.string(),
       leaveConversation: v.boolean(),
+      research: v.optional(conversationResearch),
     },
     handler: (game, now, args) => {
       const agentId = parseGameId('agents', args.agentId);
@@ -110,6 +118,24 @@ export const agentInputs = {
         conversationId: args.conversationId,
         timestamp: args.timestamp,
       });
+      // Apply teaching / collaboration while the conversation (and so the "are they
+      // talking to each other?" check) still exists, i.e. before leaving.
+      if (args.research) {
+        const partnerId = [...conversation.participants.keys()].find((id) => id !== player.id);
+        if (partnerId) {
+          const action =
+            args.research.kind === 'teach'
+              ? { kind: 'teach' as const, learnerId: partnerId, techId: args.research.techId }
+              : { kind: 'collaborate' as const, partnerId, techId: args.research.techId };
+          const result = dispatchCivAction(game, now, player, action);
+          game.logOutcome(
+            player.id,
+            result.ok
+              ? { kind: 'success', action: action.kind, text: result.message }
+              : { kind: 'failure', action: action.kind, text: result.reason },
+          );
+        }
+      }
       if (args.leaveConversation) {
         conversation.leave(game, now, player);
       }

@@ -21,6 +21,18 @@ import { insertInput } from './insertInput';
 import { api, internal } from '../_generated/api';
 import { sleep } from '../util/sleep';
 import { serializedPlayer } from './player';
+import { CivAction } from './civInputs';
+import { conversationResearch } from './agentInputs';
+import {
+  buildCognitionContext,
+  buildCognitionMessages,
+  extractResearchTag,
+  parseDecision,
+} from '../agent/cognition';
+import * as embeddingsCache from '../agent/embeddingsCache';
+import * as memory from '../agent/memory';
+import { chatCompletion } from '../util/llm';
+import { MAX_PROMPT_MEMORIES, SCRATCHPAD_SIZE } from '../constants';
 
 export const agentRememberConversation = internalAction({
   args: {
@@ -76,7 +88,7 @@ export const agentGenerateMessage = internalAction({
       default:
         assertNever(args.type);
     }
-    const text = await completionFn(
+    const rawText = await completionFn(
       ctx,
       args.worldId,
       args.conversationId as GameId<'conversations'>,
@@ -84,11 +96,19 @@ export const agentGenerateMessage = internalAction({
       args.otherPlayerId as GameId<'players'>,
     );
 
+    // Agents can mark a message as teaching or joint research with a trailing tag. The
+    // tag is stripped from what people see and becomes an engine action, which validates
+    // it (both in this conversation, prerequisites known, etc.).
+    const { text: cleaned, research } = extractResearchTag(rawText);
+    const text = cleaned || rawText;
+
     await ctx.runMutation(internal.aiTown.agentOperations.agentSendMessage, {
       worldId: args.worldId,
       conversationId: args.conversationId,
       agentId: args.agentId,
       playerId: args.playerId,
+      otherPlayerId: args.otherPlayerId,
+      research,
       text,
       messageUuid: args.messageUuid,
       leaveConversation: args.type === 'leave',
@@ -192,12 +212,24 @@ export const agentSendMessage = internalMutation({
     conversationId,
     agentId,
     playerId,
+    otherPlayerId: v.optional(playerId),
+    research: v.optional(conversationResearch),
     text: v.string(),
     messageUuid: v.string(),
     leaveConversation: v.boolean(),
     operationId: v.string(),
   },
   handler: async (ctx, args) => {
+    if (args.research) {
+      await ctx.db.insert('researchLogs', {
+        worldId: args.worldId,
+        playerId: args.playerId,
+        techId: args.research.techId,
+        kind: args.research.kind === 'teach' ? 'teaching' : 'collaboration',
+        partnerId: args.otherPlayerId,
+        text: args.text.slice(0, 400),
+      });
+    }
     await ctx.db.insert('messages', {
       conversationId: args.conversationId,
       author: args.playerId,
@@ -211,6 +243,7 @@ export const agentSendMessage = internalMutation({
       timestamp: Date.now(),
       leaveConversation: args.leaveConversation,
       operationId: args.operationId,
+      research: args.research,
     });
   },
 });
@@ -246,5 +279,176 @@ export const findConversationCandidate = internalQuery({
     // Sort by distance and take the nearest candidate.
     candidates.sort((a, b) => distance(a.position, position) - distance(b.position, position));
     return candidates[0]?.id;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Civilization cognition
+// ---------------------------------------------------------------------------
+
+/** Everything `agentThink` needs, read in one query. */
+export const cognitionData = internalQuery({
+  args: { worldId: v.id('worlds'), agentId, playerId },
+  handler: async (ctx, args) => {
+    const worldDoc = await ctx.db.get(args.worldId);
+    if (!worldDoc) throw new Error(`World ${args.worldId} not found`);
+    const { _id, _creationTime, historicalLocations: _h, ...world } = worldDoc;
+    const mapDoc = await ctx.db
+      .query('maps')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId))
+      .unique();
+    if (!mapDoc) throw new Error(`No map for world ${args.worldId}`);
+    const { _id: _m, _creationTime: _mc, worldId: _w, ...map } = mapDoc;
+    const descriptions = await ctx.db
+      .query('playerDescriptions')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId))
+      .collect();
+    const agentDescription = await ctx.db
+      .query('agentDescriptions')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId).eq('agentId', args.agentId))
+      .first();
+    const scratchpad = await ctx.db
+      .query('agentScratchpad')
+      .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .order('desc')
+      .take(SCRATCHPAD_SIZE);
+    const lastHypothesis = await ctx.db
+      .query('researchLogs')
+      .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .order('desc')
+      .filter((q) => q.eq(q.field('kind'), 'hypothesis'))
+      .first();
+    const agent = world.agents.find((a) => a.id === args.agentId);
+    return {
+      world,
+      map,
+      names: Object.fromEntries(descriptions.map((d) => [d.playerId, d.name])),
+      identity: agentDescription?.identity ?? '',
+      plan: agentDescription?.plan ?? '',
+      goalTechId: agent?.goalTechId,
+      scratchpad: scratchpad.map(({ kind, action, text }) => ({ kind, action, text })),
+      lastHypothesis: lastHypothesis?.text,
+    };
+  },
+});
+
+/** Records the agent's reasoning (non-engine text) and any parse failure. */
+export const recordCognition = internalMutation({
+  args: {
+    worldId: v.id('worlds'),
+    playerId,
+    techId: v.optional(v.string()),
+    hypothesis: v.optional(v.string()),
+    failure: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    if (args.hypothesis && args.techId) {
+      const previous = await ctx.db
+        .query('researchLogs')
+        .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+        .order('desc')
+        .first();
+      if (previous?.text !== args.hypothesis.slice(0, 400)) {
+        await ctx.db.insert('researchLogs', {
+          worldId: args.worldId,
+          playerId: args.playerId,
+          techId: args.techId,
+          kind: 'hypothesis',
+          text: args.hypothesis.slice(0, 400),
+        });
+      }
+    }
+    if (args.failure) {
+      await ctx.db.insert('agentScratchpad', {
+        worldId: args.worldId,
+        playerId: args.playerId,
+        kind: 'failure',
+        action: 'think',
+        text: args.failure.slice(0, 300),
+      });
+      const rows = await ctx.db
+        .query('agentScratchpad')
+        .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+        .order('desc')
+        .collect();
+      for (const row of rows.slice(SCRATCHPAD_SIZE)) {
+        await ctx.db.delete(row._id);
+      }
+    }
+  },
+});
+
+export const agentThink = internalAction({
+  args: {
+    worldId: v.id('worlds'),
+    agentId,
+    playerId,
+    operationId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    // Whatever happens below, the operation must be completed so the agent isn't stuck
+    // until ACTION_TIMEOUT. Default to waiting; the engine's cooldown spaces out retries.
+    let action: CivAction = { kind: 'wait' };
+    let goalTechId: string | undefined;
+    let failure: string | undefined;
+    let hypothesis: string | undefined;
+    try {
+      const raw = await ctx.runQuery(internal.aiTown.agentOperations.cognitionData, args);
+      const context = buildCognitionContext(
+        { ...raw, map: new WorldMap(raw.map), playerId: args.playerId },
+        Date.now(),
+      );
+      let memories: string[] = [];
+      try {
+        const topic = context.goal ? `working toward ${context.goal.name}` : 'surviving and making progress';
+        const embedding = await embeddingsCache.fetch(ctx, `${context.name} is ${topic}`);
+        const found = await memory.searchMemories(
+          ctx,
+          args.playerId as GameId<'players'>,
+          embedding,
+          MAX_PROMPT_MEMORIES,
+        );
+        memories = found.slice(0, MAX_PROMPT_MEMORIES).map((m) => m.description);
+      } catch (e: any) {
+        // Memories are a nice-to-have; never let an embedding outage stop the agent.
+        console.warn(`Skipping memories for ${args.playerId}: ${e.message}`);
+      }
+      const { content } = await chatCompletion({
+        messages: buildCognitionMessages(context, memories),
+        max_tokens: 350,
+        temperature: 0.4,
+      });
+      const parsed = parseDecision(content);
+      if (parsed.ok) {
+        action = parsed.decision.action;
+        goalTechId = parsed.decision.goalTechId;
+        // Only explicit hypotheses are kept (not every passing thought), and only when
+        // the idea changed, so research logs stay meaningful and small.
+        hypothesis = parsed.decision.hypothesis || undefined;
+        console.log(`${context.name} thinks: ${parsed.decision.thought} -> ${JSON.stringify(action)}`);
+      } else {
+        failure = parsed.reason;
+      }
+    } catch (e: any) {
+      console.error(`agentThink failed for ${args.playerId}: ${e.message}`);
+      failure = `Your mind went blank (${String(e.message).slice(0, 120)}).`;
+    }
+    const techId =
+      goalTechId ??
+      (action.kind === 'research' ? action.techId : undefined);
+    if (failure || (hypothesis && techId)) {
+      await ctx.runMutation(internal.aiTown.agentOperations.recordCognition, {
+        worldId: args.worldId,
+        playerId: args.playerId,
+        techId,
+        hypothesis,
+        failure,
+      });
+    }
+    await ctx.runMutation(api.aiTown.main.sendInput, {
+      worldId: args.worldId,
+      name: 'finishCivAction',
+      args: { operationId: args.operationId, agentId: args.agentId, action, goalTechId },
+    });
   },
 });

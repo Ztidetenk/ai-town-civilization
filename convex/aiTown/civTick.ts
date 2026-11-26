@@ -1,0 +1,200 @@
+import {
+  ITEMS,
+  RECIPES,
+  STRUCTURES,
+  isRecipeId,
+  isStructureTypeId,
+  techMultiplier,
+} from '../../data/techTree';
+import {
+  ENERGY_DECAY_PER_MINUTE,
+  HUNGER_PER_MINUTE,
+  MAX_HUNGER,
+  REACH_DISTANCE,
+  STARVATION_ENERGY_PER_MINUTE,
+  WORK_ENERGY_PER_MINUTE,
+} from '../constants';
+import {
+  completeBuild,
+  completeCraft,
+  findGatherSource,
+  gatherDurationMs,
+  gatherProblem,
+  inConversation,
+  structureReach,
+} from './civActions';
+import { ActionResult, energyFactor, inReach, knownTechs } from './civRules';
+import type { Game } from './game';
+import { parseGameId } from './ids';
+import type { Player } from './player';
+
+// Cap on simulated elapsed time per tick, so a long pause never applies a huge jump.
+const MAX_TICK_DT = 5_000;
+
+/** Advances all civilization systems by one engine tick. */
+export function tickCivilization(game: Game, now: number) {
+  const dt =
+    game.lastCivTick === undefined ? 0 : Math.max(0, Math.min(MAX_TICK_DT, now - game.lastCivTick));
+  game.lastCivTick = now;
+
+  if (dt > 0) {
+    for (const node of game.world.resourceNodes.values()) {
+      node.regenerate(dt);
+    }
+    for (const structure of game.world.structures.values()) {
+      const produces = STRUCTURES[structure.type].produces;
+      if (produces && (structure.stock ?? 0) < produces.max) {
+        structure.stock = Math.min(
+          produces.max,
+          (structure.stock ?? 0) + (produces.perMinute / 60_000) * dt,
+        );
+      }
+    }
+  }
+  for (const player of game.world.players.values()) {
+    if (dt > 0) tickNeeds(game, player, dt);
+    tickTask(game, now, player);
+  }
+}
+
+function isWorking(player: Player) {
+  const task = player.task;
+  if (!task) return false;
+  return task.kind === 'gather' ? task.nextUnitAt > 0 : task.until > 0;
+}
+
+function tickNeeds(game: Game, player: Player, dt: number) {
+  const minutes = dt / 60_000;
+  player.hunger = Math.min(MAX_HUNGER, player.hunger + HUNGER_PER_MINUTE * minutes);
+  let drain =
+    ENERGY_DECAY_PER_MINUTE * techMultiplier(knownTechs(game.world, player), 'energyDecay');
+  if (isWorking(player)) drain += WORK_ENERGY_PER_MINUTE;
+  if (player.hunger >= MAX_HUNGER) drain += STARVATION_ENERGY_PER_MINUTE;
+  player.energy = Math.max(0, player.energy - drain * minutes);
+}
+
+function finishTask(game: Game, player: Player, result: ActionResult) {
+  const action = player.task?.kind ?? 'task';
+  delete player.task;
+  game.logOutcome(
+    player.id,
+    result.ok
+      ? { kind: 'success', action, text: result.message }
+      : { kind: 'failure', action, text: result.reason },
+  );
+}
+
+function tickTask(game: Game, now: number, player: Player) {
+  const task = player.task;
+  if (!task) return;
+  if (inConversation(game, player)) {
+    finishTask(game, player, { ok: false, reason: `Stopped ${task.kind}ing to talk with someone.` });
+    return;
+  }
+  const unreachable = { ok: false as const, reason: `Couldn't find a way to get there.` };
+
+  if (task.kind === 'gather') {
+    const source = findGatherSource(game, task.targetId);
+    if (!source) {
+      finishTask(game, player, { ok: false, reason: `What you were gathering from is gone.` });
+      return;
+    }
+    const itemName = ITEMS[source.item].name.toLowerCase();
+    if (task.nextUnitAt === 0) {
+      if (inReach(player, source.position, REACH_DISTANCE)) {
+        task.nextUnitAt = now + gatherDurationMs(game, player, source);
+      } else if (!player.pathfinding) {
+        finishTask(game, player, unreachable);
+      }
+      return;
+    }
+    if (!inReach(player, source.position, REACH_DISTANCE)) {
+      finishTask(game, player, { ok: false, reason: `Wandered away while gathering ${itemName}.` });
+      return;
+    }
+    if (now < task.nextUnitAt) return;
+    const problem = gatherProblem(game, player, source);
+    if (problem) {
+      finishTask(
+        game,
+        player,
+        task.gathered > 0
+          ? { ok: true, message: `Gathered ${task.gathered} ${itemName}, then stopped: ${problem}` }
+          : { ok: false, reason: problem },
+      );
+      return;
+    }
+    if (source.kind === 'node') {
+      source.node.quantity -= 1;
+    } else {
+      source.structure.stock = (source.structure.stock ?? 0) - 1;
+    }
+    player.inventory[source.item] = (player.inventory[source.item] ?? 0) + 1;
+    task.gathered += 1;
+    task.remaining -= 1;
+    if (task.remaining <= 0) {
+      finishTask(game, player, { ok: true, message: `Gathered ${task.gathered} ${itemName}.` });
+    } else {
+      task.nextUnitAt = now + gatherDurationMs(game, player, source);
+    }
+    return;
+  }
+
+  if (task.kind === 'craft') {
+    if (!isRecipeId(task.recipeId)) {
+      finishTask(game, player, { ok: false, reason: `Unknown recipe.` });
+      return;
+    }
+    const recipe = RECIPES[task.recipeId];
+    let target = undefined;
+    let reach = REACH_DISTANCE;
+    if (task.structureId) {
+      const structure = game.world.structures.get(parseGameId('structures', task.structureId));
+      if (!structure) {
+        finishTask(game, player, { ok: false, reason: `The structure you were crafting at is gone.` });
+        return;
+      }
+      target = structure;
+      reach = structureReach(structure);
+    }
+    if (task.until === 0) {
+      if (!target || inReach(player, target, reach)) {
+        task.until = now + recipe.craftMs / energyFactor(player);
+      } else if (!player.pathfinding) {
+        finishTask(game, player, unreachable);
+      }
+      return;
+    }
+    if (target && !inReach(player, target, reach)) {
+      finishTask(game, player, { ok: false, reason: `Wandered away while crafting.` });
+      return;
+    }
+    if (now >= task.until) {
+      finishTask(game, player, completeCraft(game, now, player, task.recipeId));
+    }
+    return;
+  }
+
+  if (task.kind === 'build') {
+    const site = { x: task.x, y: task.y };
+    if (task.until === 0) {
+      if (inReach(player, site, REACH_DISTANCE)) {
+        if (!isStructureTypeId(task.structureType)) {
+          finishTask(game, player, { ok: false, reason: `Unknown structure type.` });
+          return;
+        }
+        task.until = now + STRUCTURES[task.structureType].buildMs / energyFactor(player);
+      } else if (!player.pathfinding) {
+        finishTask(game, player, unreachable);
+      }
+      return;
+    }
+    if (!inReach(player, site, REACH_DISTANCE)) {
+      finishTask(game, player, { ok: false, reason: `Wandered away from the build site.` });
+      return;
+    }
+    if (now >= task.until) {
+      finishTask(game, player, completeBuild(game, now, player, task.structureType, task.x, task.y));
+    }
+  }
+}

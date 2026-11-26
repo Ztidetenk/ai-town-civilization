@@ -25,6 +25,16 @@ import { internal } from '../_generated/api';
 import { HistoricalObject } from '../engine/historicalObject';
 import { AgentDescription, serializedAgentDescription } from './agentDescription';
 import { parseMap, serializeMap } from '../util/object';
+import { validateArgs } from '../util/validate';
+import {
+  CivEvent,
+  ScratchpadEntry,
+  civEventFields,
+  scratchpadEntryFields,
+} from './civilization';
+import { tickCivilization } from './civTick';
+import { STRUCTURES } from '../../data/techTree';
+import { SCRATCHPAD_SIZE } from '../constants';
 
 const gameState = v.object({
   world: v.object(serializedWorld),
@@ -40,6 +50,9 @@ const gameStateDiff = v.object({
   agentDescriptions: v.optional(v.array(v.object(serializedAgentDescription))),
   worldMap: v.optional(v.object(serializedWorldMap)),
   agentOperations: v.array(v.object({ name: v.string(), args: v.any() })),
+  // Side effects the engine can't write itself; `saveDiff` inserts them.
+  civEvents: v.optional(v.array(v.object(civEventFields))),
+  scratchpad: v.optional(v.array(v.object(scratchpadEntryFields))),
 });
 type GameStateDiff = Infer<typeof gameStateDiff>;
 
@@ -59,8 +72,16 @@ export class Game extends AbstractGame {
   agentDescriptions: Map<GameId<'agents'>, AgentDescription>;
 
   pendingOperations: Array<{ name: string; args: any }> = [];
+  pendingCivEvents: CivEvent[] = [];
+  pendingScratchpad: ScratchpadEntry[] = [];
 
   numPathfinds: number;
+
+  // Game time of the previous civilization tick, for computing elapsed time.
+  lastCivTick?: number;
+  // Tiles covered by movement-blocking structures (`x * height + y`). Rebuilt lazily
+  // whenever a structure is added or removed.
+  private blockedStructureTiles?: Set<number>;
 
   constructor(
     engine: Doc<'engines'>,
@@ -154,12 +175,55 @@ export class Game extends AbstractGame {
     this.pendingOperations.push({ name, args });
   }
 
+  recordCivEvent(event: CivEvent) {
+    this.pendingCivEvents.push(event);
+  }
+
+  /**
+   * Records an action outcome in an agent's short-term memory (`agentScratchpad`) so its
+   * next prompt can learn from it. Humans don't have prompts, so their outcomes are dropped.
+   */
+  logOutcome(playerId: GameId<'players'>, entry: Omit<ScratchpadEntry, 'playerId'>) {
+    const isAgent = [...this.world.agents.values()].some((a) => a.playerId === playerId);
+    if (!isAgent) return;
+    // Bound per-step writes: only the newest SCRATCHPAD_SIZE entries per player survive
+    // pruning anyway.
+    const forPlayer = this.pendingScratchpad.filter((e) => e.playerId === playerId);
+    if (forPlayer.length >= SCRATCHPAD_SIZE) {
+      this.pendingScratchpad.splice(this.pendingScratchpad.indexOf(forPlayer[0]), 1);
+    }
+    this.pendingScratchpad.push({ playerId, ...entry, text: entry.text.slice(0, 300) });
+  }
+
+  /** True if a movement-blocking structure occupies the tile containing (x, y). */
+  structureBlocks(x: number, y: number): boolean {
+    if (!this.blockedStructureTiles) {
+      this.blockedStructureTiles = new Set();
+      for (const s of this.world.structures.values()) {
+        if (STRUCTURES[s.type].blocksMovement) {
+          this.blockedStructureTiles.add(s.x * this.worldMap.height + s.y);
+        }
+      }
+    }
+    return this.blockedStructureTiles.has(Math.floor(x) * this.worldMap.height + Math.floor(y));
+  }
+
+  invalidateStructureCache() {
+    this.blockedStructureTiles = undefined;
+  }
+
   handleInput<Name extends InputNames>(now: number, name: Name, args: InputArgs<Name>) {
-    const handler = inputs[name]?.handler;
-    if (!handler) {
+    const input = Object.prototype.hasOwnProperty.call(inputs, name) ? inputs[name] : undefined;
+    if (!input) {
       throw new Error(`Invalid input: ${name}`);
     }
-    return handler(this, now, args as any);
+    // `sendInput` accepts `v.any()`, so check the arguments against the handler's declared
+    // validators before trusting them.
+    const argsError = validateArgs(input.args, args);
+    if (argsError) {
+      throw new Error(`Invalid arguments for ${name}: ${argsError}`);
+    }
+    return input.handler(this, now, args as any);
   }
 
   beginStep(_now: number) {
@@ -190,6 +254,7 @@ export class Game extends AbstractGame {
     for (const agent of this.world.agents.values()) {
       agent.tick(this, now);
     }
+    tickCivilization(this, now);
 
     // Save each player's location into the history buffer at the end of
     // each tick.
@@ -236,8 +301,12 @@ export class Game extends AbstractGame {
     const result: GameStateDiff = {
       world: { ...this.world.serialize(), historicalLocations },
       agentOperations: this.pendingOperations,
+      civEvents: this.pendingCivEvents,
+      scratchpad: this.pendingScratchpad,
     };
     this.pendingOperations = [];
+    this.pendingCivEvents = [];
+    this.pendingScratchpad = [];
     if (this.descriptionsModified) {
       result.playerDescriptions = serializeMap(this.playerDescriptions);
       result.agentDescriptions = serializeMap(this.agentDescriptions);
@@ -338,6 +407,26 @@ export class Game extends AbstractGame {
         await ctx.db.replace(existing._id, { worldId, ...worldMap });
       } else {
         await ctx.db.insert('maps', { worldId, ...worldMap });
+      }
+    }
+    // Persist civilization side effects queued by the engine.
+    for (const event of diff.civEvents ?? []) {
+      await ctx.db.insert('civEvents', { worldId, ...event });
+    }
+    const scratchpadPlayers = new Set<string>();
+    for (const entry of diff.scratchpad ?? []) {
+      await ctx.db.insert('agentScratchpad', { worldId, ...entry });
+      scratchpadPlayers.add(entry.playerId);
+    }
+    // Keep only the newest SCRATCHPAD_SIZE entries per player.
+    for (const playerId of scratchpadPlayers) {
+      const stale = await ctx.db
+        .query('agentScratchpad')
+        .withIndex('player', (q) => q.eq('worldId', worldId).eq('playerId', playerId))
+        .order('desc')
+        .collect();
+      for (const row of stale.slice(SCRATCHPAD_SIZE)) {
+        await ctx.db.delete(row._id);
       }
     }
     // Start the desired agent operations.

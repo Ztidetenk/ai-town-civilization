@@ -11,6 +11,10 @@ import { useHistoricalTime } from '../hooks/useHistoricalTime.ts';
 import { DebugTimeManager } from './DebugTimeManager.tsx';
 import { GameId } from '../../convex/aiTown/ids.ts';
 import { useServerGame } from '../hooks/serverGame.ts';
+import CivilizationPanel from './CivilizationPanel.tsx';
+import { useCivToasts } from '../hooks/useCivToasts.ts';
+
+import { ERAS } from '../../data/techTree.ts';
 
 export const SHOW_DEBUG_UI = !!import.meta.env.VITE_SHOW_DEBUG_UI;
 
@@ -35,6 +39,8 @@ export default function Game() {
   const { historicalTime, timeManager } = useHistoricalTime(worldState?.engine);
 
   const scrollViewRef = useRef<HTMLDivElement>(null);
+  const [showCiv, setShowCiv] = useState(false);
+  useCivToasts(worldId, game);
 
   if (!worldId || !engineId || !game) {
     return null;
@@ -45,6 +51,19 @@ export default function Game() {
       <div className="mx-auto w-full max-w grid grid-rows-[240px_1fr] lg:grid-rows-[1fr] lg:grid-cols-[1fr_auto] lg:grow max-w-[1400px] min-h-[480px] game-frame">
         {/* Game area */}
         <div className="relative overflow-hidden bg-brown-900" ref={gameWrapperRef}>
+          {!showCiv && (
+            <button
+              className="absolute top-2 left-2 z-10 button text-white shadow-solid text-base pointer-events-auto"
+              onClick={() => setShowCiv(true)}
+            >
+              <div className="h-full bg-clay-700 px-2">
+                🏛️ {ERAS[game.world.civ.era].name}
+              </div>
+            </button>
+          )}
+          {showCiv && (
+            <CivilizationPanel worldId={worldId} game={game} onClose={() => setShowCiv(false)} />
+          )}
           <div className="absolute inset-0">
             <div className="container">
               <Stage width={width} height={height} options={{ backgroundColor: 0x7ab5ff }}>

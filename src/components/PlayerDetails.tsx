@@ -9,6 +9,7 @@ import { useSendInput } from '../hooks/sendInput';
 import { Player } from '../../convex/aiTown/player';
 import { GameId } from '../../convex/aiTown/ids';
 import { ServerGame } from '../hooks/serverGame';
+import CivPlayerInfo from './CivPlayerInfo';
 
 export default function PlayerDetails({
   worldId,
@@ -221,7 +222,10 @@ export default function PlayerDetails({
           </h2>
         </div>
       )}
-      <div className="desc my-6">
+      <div className="mt-6">
+        <CivPlayerInfo worldId={worldId} game={game} player={player} />
+      </div>
+      <div className="desc mb-6">
         <p className="leading-tight -m-4 bg-brown-700 text-base sm:text-sm">
           {!isMe && playerDescription?.description}
           {isMe && <i>This is you!</i>}

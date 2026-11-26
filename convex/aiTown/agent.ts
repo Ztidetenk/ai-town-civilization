@@ -13,12 +13,14 @@ import {
   MAX_CONVERSATION_MESSAGES,
   MESSAGE_COOLDOWN,
   MIDPOINT_THRESHOLD,
+  MIN_LLM_COOLDOWN_MS,
 } from '../constants';
 import { FunctionArgs } from 'convex/server';
 import { MutationCtx } from '../_generated/server';
 import { distance } from '../util/geometry';
 import { internal } from '../_generated/api';
 import { movePlayer } from './movement';
+import { survivalReflex } from './civActions';
 
 export class Agent {
   id: GameId<'agents'>;
@@ -31,9 +33,15 @@ export class Agent {
     operationId: string;
     started: number;
   };
+  // Circuit breaker: game time of this agent's last LLM cognition call.
+  lastCognitionAt?: number;
+  // The tech this agent is currently working toward (details live in `researchLogs`).
+  goalTechId?: string;
 
   constructor(serialized: SerializedAgent) {
     const { id, lastConversation, lastInviteAttempt, inProgressOperation } = serialized;
+    this.lastCognitionAt = serialized.lastCognitionAt;
+    this.goalTechId = serialized.goalTechId;
     const playerId = parseGameId('players', serialized.playerId);
     this.id = parseGameId('agents', id);
     this.playerId = playerId;
@@ -62,30 +70,9 @@ export class Agent {
     const conversation = game.world.playerConversation(player);
     const member = conversation?.participants.get(player.id);
 
-    const recentlyAttemptedInvite =
-      this.lastInviteAttempt && now < this.lastInviteAttempt + CONVERSATION_COOLDOWN;
     const doingActivity = player.activity && player.activity.until > now;
     if (doingActivity && (conversation || player.pathfinding)) {
       player.activity!.until = now;
-    }
-    // If we're not in a conversation, do something.
-    // If we aren't doing an activity or moving, do something.
-    // If we have been wandering but haven't thought about something to do for
-    // a while, do something.
-    if (!conversation && !doingActivity && (!player.pathfinding || !recentlyAttemptedInvite)) {
-      this.startOperation(game, now, 'agentDoSomething', {
-        worldId: game.worldId,
-        player: player.serialize(),
-        otherFreePlayers: [...game.world.players.values()]
-          .filter((p) => p.id !== player.id)
-          .filter(
-            (p) => ![...game.world.conversations.values()].find((c) => c.participants.has(p.id)),
-          )
-          .map((p) => p.serialize()),
-        agent: this.serialize(),
-        map: game.worldMap.serialize(),
-      });
-      return;
     }
     // Check to see if we have a conversation we need to remember.
     if (this.toRemember) {
@@ -98,6 +85,29 @@ export class Agent {
         conversationId: this.toRemember,
       });
       delete this.toRemember;
+      return;
+    }
+    // Outside of conversations, the agent thinks about what to do next, but only when
+    // it isn't already busy walking or working on a task.
+    if (!conversation && !doingActivity) {
+      if (player.task || player.pathfinding) {
+        return;
+      }
+      // Reflexes don't need a brain: eat when starving or exhausted, without an LLM call.
+      if (survivalReflex(game, now, player)) {
+        return;
+      }
+      // Circuit breaker: at most one LLM cognition call per MIN_LLM_COOLDOWN_MS of game
+      // time per agent, however fast the simulation runs or however often actions fail.
+      if (this.lastCognitionAt !== undefined && now < this.lastCognitionAt + MIN_LLM_COOLDOWN_MS) {
+        return;
+      }
+      this.lastCognitionAt = now;
+      this.startOperation(game, now, 'agentThink', {
+        worldId: game.worldId,
+        agentId: this.id,
+        playerId: this.playerId,
+      });
       return;
     }
     if (conversation && member) {
@@ -261,6 +271,8 @@ export class Agent {
       lastConversation: this.lastConversation,
       lastInviteAttempt: this.lastInviteAttempt,
       inProgressOperation: this.inProgressOperation,
+      lastCognitionAt: this.lastCognitionAt,
+      goalTechId: this.goalTechId,
     };
   }
 }
@@ -278,6 +290,8 @@ export const serializedAgent = {
       started: v.number(),
     }),
   ),
+  lastCognitionAt: v.optional(v.number()),
+  goalTechId: v.optional(v.string()),
 };
 export type SerializedAgent = ObjectType<typeof serializedAgent>;
 
@@ -294,6 +308,9 @@ export async function runAgentOperation(ctx: MutationCtx, operation: string, arg
       break;
     case 'agentDoSomething':
       reference = internal.aiTown.agentOperations.agentDoSomething;
+      break;
+    case 'agentThink':
+      reference = internal.aiTown.agentOperations.agentThink;
       break;
     default:
       throw new Error(`Unknown operation: ${operation}`);

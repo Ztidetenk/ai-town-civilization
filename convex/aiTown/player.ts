@@ -15,6 +15,8 @@ import { stopPlayer, findRoute, blocked, movePlayer } from './movement';
 import { inputHandler } from './inputHandler';
 import { characters } from '../../data/characters';
 import { PlayerDescription } from './playerDescription';
+import { Inventory, PlayerTask, inventory, playerTask } from './civilization';
+import { MAX_ENERGY } from '../constants';
 
 const pathfinding = v.object({
   destination: point,
@@ -54,6 +56,22 @@ export const serializedPlayer = {
   position: point,
   facing: vector,
   speed: v.number(),
+
+  // Civilization state. Optional so players saved before this feature still load.
+  inventory: v.optional(inventory),
+  // 0 (exhausted) .. MAX_ENERGY.
+  energy: v.optional(v.number()),
+  // 0 (full) .. MAX_HUNGER (starving).
+  hunger: v.optional(v.number()),
+  // Techs this player personally knows (public knowledge is added on top of this).
+  knownTech: v.optional(v.array(v.string())),
+  // Research points accumulated toward techs not yet known.
+  researchProgress: v.optional(v.record(v.string(), v.number())),
+  task: v.optional(playerTask),
+  // Cooked food speeds up research until this game time.
+  wellFedUntil: v.optional(v.number()),
+  // Last research/collaboration/teaching action, for the research cooldown.
+  lastResearchAt: v.optional(v.number()),
 };
 export type SerializedPlayer = ObjectType<typeof serializedPlayer>;
 
@@ -69,8 +87,25 @@ export class Player {
   facing: Vector;
   speed: number;
 
+  inventory: Inventory;
+  energy: number;
+  hunger: number;
+  knownTech: Set<string>;
+  researchProgress: Record<string, number>;
+  task?: PlayerTask;
+  wellFedUntil?: number;
+  lastResearchAt?: number;
+
   constructor(serialized: SerializedPlayer) {
     const { id, human, pathfinding, activity, lastInput, position, facing, speed } = serialized;
+    this.inventory = { ...(serialized.inventory ?? {}) };
+    this.energy = serialized.energy ?? MAX_ENERGY;
+    this.hunger = serialized.hunger ?? 0;
+    this.knownTech = new Set(serialized.knownTech ?? []);
+    this.researchProgress = { ...(serialized.researchProgress ?? {}) };
+    this.task = serialized.task;
+    this.wellFedUntil = serialized.wellFedUntil;
+    this.lastResearchAt = serialized.lastResearchAt;
     this.id = parseGameId('players', id);
     this.human = human;
     this.pathfinding = pathfinding;
@@ -250,6 +285,11 @@ export class Player {
 
   serialize(): SerializedPlayer {
     const { id, human, pathfinding, activity, lastInput, position, facing, speed } = this;
+    const inventory: Inventory = {};
+    for (const [item, qty] of Object.entries(this.inventory)) {
+      // Drop empty stacks so the document doesn't accumulate zero entries.
+      if (qty > 0) inventory[item] = qty;
+    }
     return {
       id,
       human,
@@ -259,6 +299,14 @@ export class Player {
       position,
       facing,
       speed,
+      inventory,
+      energy: round2(this.energy),
+      hunger: round2(this.hunger),
+      knownTech: [...this.knownTech],
+      researchProgress: this.researchProgress,
+      task: this.task,
+      wellFedUntil: this.wellFedUntil,
+      lastResearchAt: this.lastResearchAt,
     };
   }
 }
@@ -304,7 +352,13 @@ export const playerInputs = {
       } else {
         stopPlayer(player);
       }
+      // Walking off abandons whatever the player was working on.
+      delete player.task;
       return null;
     },
   }),
 };
+
+function round2(n: number) {
+  return Math.round(n * 100) / 100;
+}

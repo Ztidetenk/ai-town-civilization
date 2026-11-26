@@ -22,6 +22,11 @@ const init = mutation({
       );
       return;
     }
+    // Seed resource nodes before agents arrive. Handled by the engine (which owns world
+    // state) and idempotent, so this also upgrades worlds created before the civ layer.
+    if (await shouldSeedCivilization(ctx.db, worldStatus.worldId, worldStatus.engineId)) {
+      await insertInput(ctx, worldStatus.worldId, 'initCivilization', {});
+    }
     const shouldCreate = await shouldCreateAgents(
       ctx.db,
       worldStatus.worldId,
@@ -110,4 +115,26 @@ async function shouldCreateAgents(
     return false;
   }
   return true;
+}
+
+async function shouldSeedCivilization(
+  db: DatabaseReader,
+  worldId: Id<'worlds'>,
+  engineId: Id<'engines'>,
+) {
+  const world = await db.get(worldId);
+  if (!world) {
+    throw new Error(`Invalid world ID: ${worldId}`);
+  }
+  if (world.civ?.seeded) {
+    return false;
+  }
+  const pending = await db
+    .query('inputs')
+    .withIndex('byInputNumber', (q) => q.eq('engineId', engineId))
+    .order('desc')
+    .filter((q) => q.eq(q.field('name'), 'initCivilization'))
+    .filter((q) => q.eq(q.field('returnValue'), undefined))
+    .first();
+  return !pending;
 }
