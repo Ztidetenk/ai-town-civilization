@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import Button from './buttons/Button';
+import { PauseIcon } from './ui/Icons';
 
 export default function FreezeButton() {
   const stopAllowed = useQuery(api.testing.stopAllowed) ?? false;
@@ -25,11 +26,15 @@ export default function FreezeButton() {
     <>
       <Button
         onClick={flipSwitch}
-        className="hidden lg:block"
-        title="When freezing a world, the agents will take some time to stop what they are doing before they become frozen. "
-        imgUrl="/assets/star.svg"
+        title={
+          frozen
+            ? 'Resume the world'
+            : 'Pause the world (people finish what they are doing, then stop)'
+        }
+        icon={<PauseIcon paused={frozen} className="w-[18px] h-[18px]" />}
+        pressed={frozen}
       >
-        {frozen ? 'Unfreeze' : 'Freeze'}
+        {frozen ? 'Resume' : 'Pause'}
       </Button>
     </>
   );

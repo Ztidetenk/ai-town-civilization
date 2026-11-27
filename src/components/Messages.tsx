@@ -70,16 +70,26 @@ export function Messages({
   }
   const messageNodes: { time: number; node: React.ReactNode }[] = messages.map((m) => {
     const node = (
-      <div key={`text-${m._id}`} className="leading-tight mb-6">
-        <div className="flex gap-4">
-          <span className="uppercase flex-grow">{m.authorName}</span>
-          <time dateTime={m._creationTime.toString()}>
-            {new Date(m._creationTime).toLocaleString()}
+      <div
+        key={`text-${m._id}`}
+        className={clsx('flex flex-col', m.author === humanPlayerId ? 'items-end' : 'items-start')}
+      >
+        <div className="flex items-baseline gap-2 px-1">
+          <span className="font-display text-[13.5px] text-ink">{m.authorName}</span>
+          <time className="text-[11px] text-sepia" dateTime={m._creationTime.toString()}>
+            {new Date(m._creationTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </div>
-        <div className={clsx('bubble', m.author === humanPlayerId && 'bubble-mine')}>
-          <p className="bg-white -mx-3 -my-1">{m.text}</p>
-        </div>
+        <p
+          className={clsx(
+            'mt-0.5 max-w-[92%] rounded-lg px-3 py-2 text-[14.5px] leading-snug',
+            m.author === humanPlayerId
+              ? 'rounded-tr-sm bg-ember/[0.15] text-ink ring-1 ring-ember/40'
+              : 'rounded-tl-sm bg-parchment text-ink ring-1 ring-rule',
+          )}
+        >
+          {m.text}
+        </p>
       </div>
     );
     return { node, time: m._creationTime };
@@ -98,9 +108,9 @@ export function Messages({
       if (started) {
         membershipNodes.push({
           node: (
-            <div key={`joined-${playerId}`} className="leading-tight mb-6">
-              <p className="text-brown-700 text-center">{playerName} joined the conversation.</p>
-            </div>
+            <p key={`joined-${playerId}`} className="text-center text-[12px] text-sepia">
+              {playerName} joined the conversation
+            </p>
           ),
           time: started,
         });
@@ -113,18 +123,18 @@ export function Messages({
       const started = conversation.doc.created;
       membershipNodes.push({
         node: (
-          <div key={`joined-${playerId}`} className="leading-tight mb-6">
-            <p className="text-brown-700 text-center">{playerName} joined the conversation.</p>
-          </div>
+          <p key={`joined-${playerId}`} className="text-center text-[12px] text-sepia">
+            {playerName} joined the conversation
+          </p>
         ),
         time: started,
       });
       const ended = conversation.doc.ended;
       membershipNodes.push({
         node: (
-          <div key={`left-${playerId}`} className="leading-tight mb-6">
-            <p className="text-brown-700 text-center">{playerName} left the conversation.</p>
-          </div>
+          <p key={`left-${playerId}`} className="text-center text-[12px] text-sepia">
+            {playerName} left the conversation
+          </p>
         ),
         // Always sort all "left" messages after the last message.
         // TODO: We can remove this once we want to support more than two participants per conversation.
@@ -135,23 +145,13 @@ export function Messages({
   const nodes = [...messageNodes, ...membershipNodes];
   nodes.sort((a, b) => a.time - b.time);
   return (
-    <div className="chats text-base sm:text-sm">
-      <div className="bg-brown-200 text-black p-2">
+    <div className="mt-2 rounded-md bg-vellum/50 p-3 ring-1 ring-rule/60">
+      <div className="flex flex-col gap-3">
         {nodes.length > 0 && nodes.map((n) => n.node)}
         {currentlyTyping && currentlyTyping.playerId !== humanPlayerId && (
-          <div key="typing" className="leading-tight mb-6">
-            <div className="flex gap-4">
-              <span className="uppercase flex-grow">{currentlyTypingName}</span>
-              <time dateTime={currentlyTyping.since.toString()}>
-                {new Date(currentlyTyping.since).toLocaleString()}
-              </time>
-            </div>
-            <div className={clsx('bubble')}>
-              <p className="bg-white -mx-3 -my-1">
-                <i>typing...</i>
-              </p>
-            </div>
-          </div>
+          <p key="typing" className="px-1 text-[13px] text-sepia">
+            {currentlyTypingName} is speaking…
+          </p>
         )}
         {humanPlayer && inConversationWithMe && conversation.kind === 'active' && (
           <MessageInput

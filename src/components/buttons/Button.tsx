@@ -1,32 +1,42 @@
 import clsx from 'clsx';
 import { MouseEventHandler, ReactNode } from 'react';
 
+// A control on the dark frame around the map. Icon-first; the label hides on narrow screens
+// but stays available to screen readers and as a tooltip.
 export default function Button(props: {
   className?: string;
   href?: string;
-  imgUrl: string;
+  icon?: ReactNode;
   onClick?: MouseEventHandler;
   title?: string;
+  pressed?: boolean;
   children: ReactNode;
 }) {
+  const content = (
+    <>
+      {props.icon}
+      <span className="hidden xl:inline">{props.children}</span>
+    </>
+  );
+  const className = clsx('btn-ghost', props.pressed && 'text-ember-soft', props.className);
+  const label = typeof props.children === 'string' ? props.children : undefined;
+  if (props.href) {
+    return (
+      <a className={className} href={props.href} title={props.title ?? label} aria-label={label}>
+        {content}
+      </a>
+    );
+  }
   return (
-    <a
-      className={clsx(
-        'button text-white shadow-solid text-xl pointer-events-auto',
-        props.className,
-      )}
-      href={props.href}
-      title={props.title}
+    <button
+      type="button"
+      className={className}
       onClick={props.onClick}
+      title={props.title ?? label}
+      aria-label={label}
+      aria-pressed={props.pressed}
     >
-      <div className="inline-block bg-clay-700">
-        <span>
-          <div className="inline-flex h-full items-center gap-4">
-            <img className="w-4 h-4 sm:w-[30px] sm:h-[30px]" src={props.imgUrl} />
-            {props.children}
-          </div>
-        </span>
-      </div>
-    </a>
+      {content}
+    </button>
   );
 }

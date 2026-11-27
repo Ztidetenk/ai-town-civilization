@@ -12,8 +12,8 @@ import { Id } from '../../convex/_generated/dataModel';
 import { useSendInput } from '../hooks/sendInput.ts';
 import { toastOnError } from '../toasts.ts';
 
-// In-game date and time, shown over the map, with a control for how many real minutes a
-// game day lasts. Re-renders every second.
+// The calendar in the top bar: time of day, date and season, how many people there are, and
+// how many real minutes a game day lasts. Re-renders every second.
 export function GameClock({
   clock,
   population,
@@ -33,26 +33,34 @@ export function GameClock({
   const d = gameDate(clock, now);
   const minutes = Math.round(dayLength(clock) / 60_000);
   return (
-    <div className="absolute top-2 right-2 z-10 rounded bg-brown-900/85 border-2 border-brown-700 px-2 py-1 text-brown-100 text-sm leading-tight shadow-solid">
-      <div className="flex items-center gap-1.5" aria-label={`${formatDate(d)}, ${formatTime(d)}`}>
-        <span aria-hidden>{PHASE_ICON[d.phase]}</span>
-        <span className="font-bold tabular-nums">{formatTime(d)}</span>
-        <span className="text-brown-300">· Day {d.day}</span>
+    <div className="flex items-center gap-3">
+      <div className="text-right leading-tight" aria-label={`${formatDate(d)}, ${formatTime(d)}`}>
+        <div className="flex items-baseline justify-end gap-1.5">
+          <span aria-hidden className="text-[15px]">
+            {PHASE_ICON[d.phase]}
+          </span>
+          <span className="font-display text-[20px] tabular-nums text-bone">{formatTime(d)}</span>
+        </div>
+        <div className="whitespace-nowrap text-[12px] text-ash">
+          Day {d.dayOfSeason} of {d.season} · Year {d.year}
+        </div>
       </div>
-      <div className="text-xs text-brown-200">
-        {d.season}, Year {d.year} · 👥 {population}
+      <div className="hidden xl:block h-8 w-px bg-char" />
+      <div className="hidden xl:block leading-tight">
+        <div className="text-[12px] text-ash">Band</div>
+        <div className="text-[14px] font-bold text-bone tabular-nums">{population} people</div>
       </div>
-      <label className="mt-1 flex items-center gap-1 text-xs text-brown-300">
-        <span>Day lasts</span>
+      <label className="hidden md:flex flex-col leading-tight">
+        <span className="text-[12px] text-ash">A day lasts</span>
         <select
-          className="rounded bg-brown-800 border border-brown-700 text-brown-100 text-xs py-0 pl-1 pr-6 pointer-events-auto"
+          className="mt-0.5 rounded border-0 bg-bark py-0 pl-1.5 pr-7 text-[13px] font-bold text-bone ring-1 ring-char focus:ring-ember"
           value={minutes}
           onChange={(e) => void toastOnError(setDayLength({ minutes: Number(e.target.value) }))}
           aria-label="Real minutes per game day"
         >
           {DAY_LENGTH_OPTIONS_MIN.map((m) => (
             <option key={m} value={m}>
-              {m} min{m === 8 ? ' (default)' : ''}
+              {m} min{m === 8 ? ' ·default' : ''}
             </option>
           ))}
         </select>

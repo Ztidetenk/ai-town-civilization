@@ -9,7 +9,9 @@ import { useState } from 'react';
 
 type Row = { day: number; population: number; techs: number; shells: number; structures: number };
 
-const SERIES = '#3987e5';
+// Red ochre, validated against the tile's paper fill (light mode) with the data-viz validator.
+const SERIES = '#b8412c';
+const SURFACE = '#e6cf98';
 const MEASURES: Array<{ key: keyof Omit<Row, 'day'>; title: string; unit: string }> = [
   { key: 'population', title: 'Population', unit: 'people' },
   { key: 'techs', title: 'Ideas discovered', unit: 'ideas' },
@@ -24,7 +26,7 @@ const PAD = 4;
 export default function HistoryChart({ rows }: { rows: Row[] }) {
   const [showTable, setShowTable] = useState(false);
   if (rows.length === 0) {
-    return <p className="text-sm text-brown-300">The first day's record will appear shortly.</p>;
+    return <p className="text-[14px] text-sepia">The first day's record will appear shortly.</p>;
   }
   return (
     <div>
@@ -34,7 +36,7 @@ export default function HistoryChart({ rows }: { rows: Row[] }) {
         ))}
       </div>
       <button
-        className="mt-2 text-xs underline text-brown-200 pointer-events-auto"
+        className="mt-2 text-[12px] underline decoration-rule underline-offset-2 text-sepia hover:text-ink"
         onClick={() => setShowTable((s) => !s)}
         aria-expanded={showTable}
       >
@@ -42,8 +44,8 @@ export default function HistoryChart({ rows }: { rows: Row[] }) {
       </button>
       {showTable && (
         <div className="mt-1 max-h-48 overflow-y-auto">
-          <table className="w-full text-xs tabular-nums">
-            <thead className="text-brown-300">
+          <table className="w-full text-[12px] tabular-nums text-ink">
+            <thead className="text-sepia">
               <tr>
                 <th className="text-left font-normal">Day</th>
                 {MEASURES.map((m) => (
@@ -93,12 +95,12 @@ function Tile({ rows, measure }: { rows: Row[]; measure: (typeof MEASURES)[numbe
   };
 
   return (
-    <figure className="rounded border border-brown-700 bg-brown-900/60 p-2">
-      <figcaption className="text-xs text-brown-300">{measure.title}</figcaption>
+    <figure className="card">
+      <figcaption className="text-[12px] text-sepia">{measure.title}</figcaption>
       <div className="flex items-baseline gap-2">
-        <span className="text-xl font-bold text-brown-100 tabular-nums">{last}</span>
+        <span className="font-display text-[24px] leading-none text-ink tabular-nums">{last}</span>
         {values.length > 1 && (
-          <span className="text-xs text-brown-200 tabular-nums">
+          <span className="text-[12px] text-sepia tabular-nums">
             {delta > 0 ? `▲ ${delta}` : delta < 0 ? `▼ ${-delta}` : '–'} since yesterday
           </span>
         )}
@@ -107,27 +109,36 @@ function Tile({ rows, measure }: { rows: Row[]; measure: (typeof MEASURES)[numbe
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="w-full h-10 overflow-visible"
+          shapeRendering="crispEdges"
           role="img"
           aria-label={`${measure.title} over ${rows.length} days, now ${last} ${measure.unit}`}
         >
           {/* Recessive zero baseline. */}
-          <line x1={PAD} x2={W - PAD} y1={H - PAD} y2={H - PAD} stroke="#5a4a50" strokeWidth={1} />
+          <line x1={PAD} x2={W - PAD} y1={H - PAD} y2={H - PAD} stroke="#c9b48c" strokeWidth={1} />
           {rows.length > 1 ? (
             <polyline
               points={points}
               fill="none"
               stroke={SERIES}
               strokeWidth={2}
-              strokeLinejoin="round"
-              strokeLinecap="round"
+              strokeLinejoin="miter"
+              strokeLinecap="square"
               vectorEffect="non-scaling-stroke"
             />
           ) : null}
           {hover !== undefined && (
-            <line x1={x(shown)} x2={x(shown)} y1={PAD} y2={H - PAD} stroke="#c3c2b7" strokeWidth={1} strokeDasharray="2 2" />
+            <line x1={x(shown)} x2={x(shown)} y1={PAD} y2={H - PAD} stroke="#6b5440" strokeWidth={1} strokeDasharray="2 2" />
           )}
-          {/* End (or hovered) point: an 8px marker with a surface ring. */}
-          <circle cx={x(shown)} cy={y(values[shown])} r={4} fill={SERIES} stroke="#3F2832" strokeWidth={2} />
+          {/* End (or hovered) point: a square marker with a surface ring, like a map pin. */}
+          <rect
+            x={x(shown) - 3}
+            y={y(values[shown]) - 3}
+            width={6}
+            height={6}
+            fill={SERIES}
+            stroke={SURFACE}
+            strokeWidth={1.5}
+          />
           {/* Hit target spans the whole plot, bigger than the line itself. */}
           <rect
             x={0}
@@ -142,7 +153,7 @@ function Tile({ rows, measure }: { rows: Row[]; measure: (typeof MEASURES)[numbe
         </svg>
         {hover !== undefined && (
           <div
-            className="pointer-events-none absolute -top-7 rounded bg-brown-900 border border-brown-700 px-1.5 py-0.5 text-xs text-brown-100 whitespace-nowrap tabular-nums"
+            className="pointer-events-none absolute -top-7 z-10 rounded bg-ink px-1.5 py-0.5 text-[12px] text-parchment whitespace-nowrap tabular-nums shadow"
             style={{ left: `${(x(shown) / W) * 100}%`, transform: 'translateX(-50%)' }}
             role="tooltip"
           >

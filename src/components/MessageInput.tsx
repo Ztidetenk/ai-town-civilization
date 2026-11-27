@@ -74,21 +74,21 @@ export function MessageInput({
     });
   };
   return (
-    <div className="leading-tight mb-6">
-      <div className="flex gap-4">
-        <span className="uppercase flex-grow">{humanName}</span>
-      </div>
-      <div className={clsx('bubble', 'bubble-mine')}>
-        <p
-          className="bg-white -mx-3 -my-1"
-          ref={inputRef}
-          contentEditable
-          style={{ outline: 'none' }}
-          tabIndex={0}
-          placeholder="Type here"
-          onKeyDown={(e) => onKeyDown(e)}
-        />
-      </div>
+    <div className="flex flex-col items-end">
+      <span className="px-1 font-display text-[13.5px] text-ink">{humanName}</span>
+      <p
+        className={clsx(
+          'mt-0.5 min-h-[40px] w-full rounded-lg rounded-tr-sm bg-parchment px-3 py-2 text-[14.5px] text-ink ring-1 ring-ember/60',
+          'empty:before:text-sepia/70 empty:before:content-[attr(data-placeholder)] focus:ring-2 focus:ring-ember',
+        )}
+        ref={inputRef}
+        contentEditable
+        style={{ outline: 'none' }}
+        tabIndex={0}
+        data-placeholder="Say something, then press Enter"
+        aria-label="Your message"
+        onKeyDown={(e) => onKeyDown(e)}
+      />
     </div>
   );
 }

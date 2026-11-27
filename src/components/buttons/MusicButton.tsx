@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import volumeImg from '../../../assets/volume.svg';
+import { SoundIcon } from '../ui/Icons';
 import { sound } from '@pixi/sound';
 import Button from './Button';
 import { useQuery } from 'convex/react';
@@ -42,9 +42,9 @@ export default function MusicButton() {
     <>
       <Button
         onClick={() => void flipSwitch()}
-        className="hidden lg:block"
-        title="Play AI generated music (press m to play/mute)"
-        imgUrl={volumeImg}
+        title="Music (press M to play or mute)"
+        icon={<SoundIcon on={isPlaying} className="w-[18px] h-[18px]" />}
+        pressed={isPlaying}
       >
         {isPlaying ? 'Mute' : 'Music'}
       </Button>

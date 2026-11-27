@@ -14,7 +14,7 @@ import { toastOnError } from '../toasts.ts';
 function Action({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button
-      className="rounded bg-clay-700 hover:bg-clay-500 px-2 py-1 text-xs text-white pointer-events-auto"
+      className="btn-page px-2.5 py-1 text-[13px] font-bold"
       onClick={onClick}
     >
       {label}
@@ -58,9 +58,9 @@ export default function HumanActions({
   const nodes = ctx.entities.filter((e) => e.id.startsWith('r:'));
 
   return (
-    <div className="box mb-6">
-      <div className="bg-brown-700 p-3 text-sm space-y-2">
-        <h3 className="font-display text-lg tracking-wide">Your actions</h3>
+    <div className="rounded-md bg-ember/10 p-3 ring-1 ring-ember/40">
+      <div className="space-y-2.5">
+        <h3 className="page-title text-[18px]">What will you do?</h3>
         <Section title="Gather">
           {nodes.map((n) => (
             <Action
@@ -126,11 +126,11 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   const items = Array.isArray(children) ? children.filter(Boolean) : children ? [children] : [];
   return (
     <div>
-      <p className="text-xs text-brown-300">{title}</p>
+      <p className="eyebrow text-sepia">{title}</p>
       {items.length === 0 ? (
-        <p className="text-xs italic text-brown-300">Nothing right now</p>
+        <p className="text-[13px] text-sepia/80">Nothing right now</p>
       ) : (
-        <div className="mt-0.5 flex flex-wrap gap-1">{children}</div>
+        <div className="mt-1 flex flex-wrap gap-1.5">{children}</div>
       )}
     </div>
   );

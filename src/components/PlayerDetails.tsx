@@ -1,17 +1,19 @@
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { Id } from '../../convex/_generated/dataModel';
-import closeImg from '../../assets/close.svg';
 import { SelectElement } from './Player';
 import { Messages } from './Messages';
 import { toastOnError } from '../toasts';
 import { useSendInput } from '../hooks/sendInput';
-import { Player } from '../../convex/aiTown/player';
 import { GameId } from '../../convex/aiTown/ids';
 import { ServerGame } from '../hooks/serverGame';
 import CivPlayerInfo from './CivPlayerInfo';
 import HumanActions from './HumanActions';
+import { Avatar } from './ui/Avatar';
+import { BackIcon } from './ui/Icons';
 
+// A person's page in the journal: who they are, how they're faring, what they know and are
+// thinking, their conversations, and (for you) what you can do.
 export default function PlayerDetails({
   worldId,
   engineId,
@@ -32,11 +34,9 @@ export default function PlayerDetails({
   const players = [...game.world.players.values()];
   const humanPlayer = players.find((p) => p.human === humanTokenIdentifier);
   const humanConversation = humanPlayer ? game.world.playerConversation(humanPlayer) : undefined;
-  // Always select the other player if we're in a conversation with them.
+  // Always show the other person if you're in a conversation with them.
   if (humanPlayer && humanConversation) {
-    const otherPlayerIds = [...humanConversation.participants.keys()].filter(
-      (p) => p !== humanPlayer.id,
-    );
+    const otherPlayerIds = [...humanConversation.participants.keys()].filter((p) => p !== humanPlayer.id);
     playerId = otherPlayerIds[0];
   }
 
@@ -55,14 +55,7 @@ export default function PlayerDetails({
   const rejectInvite = useSendInput(engineId, 'rejectInvite');
   const leaveConversation = useSendInput(engineId, 'leaveConversation');
 
-  if (!playerId) {
-    return (
-      <div className="h-full text-xl flex text-center items-center p-4">
-        Click on an agent on the map to see chat history.
-      </div>
-    );
-  }
-  if (!player) {
+  if (!playerId || !player) {
     return null;
   }
   const isMe = humanPlayer && player.id === humanPlayer.id;
@@ -85,146 +78,82 @@ export default function PlayerDetails({
     sameConversation && playerStatus?.kind === 'walkingOver' && humanStatus?.kind === 'walkingOver';
 
   const inConversationWithMe =
-    sameConversation &&
-    playerStatus?.kind === 'participating' &&
-    humanStatus?.kind === 'participating';
+    sameConversation && playerStatus?.kind === 'participating' && humanStatus?.kind === 'participating';
+
+  const partnerId =
+    playerConversation && [...playerConversation.participants.keys()].find((id) => id !== player.id);
+  const partnerName = partnerId && game.playerDescriptions.get(partnerId)?.name;
 
   const onStartConversation = async () => {
-    if (!humanPlayer || !playerId) {
-      return;
-    }
-    console.log(`Starting conversation`);
+    if (!humanPlayer || !playerId) return;
     await toastOnError(startConversation({ playerId: humanPlayer.id, invitee: playerId }));
   };
   const onAcceptInvite = async () => {
-    if (!humanPlayer || !humanConversation || !playerId) {
-      return;
-    }
-    await toastOnError(
-      acceptInvite({
-        playerId: humanPlayer.id,
-        conversationId: humanConversation.id,
-      }),
-    );
+    if (!humanPlayer || !humanConversation || !playerId) return;
+    await toastOnError(acceptInvite({ playerId: humanPlayer.id, conversationId: humanConversation.id }));
   };
   const onRejectInvite = async () => {
-    if (!humanPlayer || !humanConversation) {
-      return;
-    }
-    await toastOnError(
-      rejectInvite({
-        playerId: humanPlayer.id,
-        conversationId: humanConversation.id,
-      }),
-    );
+    if (!humanPlayer || !humanConversation) return;
+    await toastOnError(rejectInvite({ playerId: humanPlayer.id, conversationId: humanConversation.id }));
   };
   const onLeaveConversation = async () => {
-    if (!humanPlayer || !inConversationWithMe || !humanConversation) {
-      return;
-    }
-    await toastOnError(
-      leaveConversation({
-        playerId: humanPlayer.id,
-        conversationId: humanConversation.id,
-      }),
-    );
+    if (!humanPlayer || !inConversationWithMe || !humanConversation) return;
+    await toastOnError(leaveConversation({ playerId: humanPlayer.id, conversationId: humanConversation.id }));
   };
-  // const pendingSuffix = (inputName: string) =>
-  //   [...inflightInputs.values()].find((i) => i.name === inputName) ? ' opacity-50' : '';
 
-  const pendingSuffix = (s: string) => '';
   return (
-    <>
-      <div className="flex gap-4">
-        <div className="box w-3/4 sm:w-full mr-auto">
-          <h2 className="bg-brown-700 p-2 font-display text-2xl sm:text-4xl tracking-wider shadow-solid text-center">
-            {playerDescription?.name}
-          </h2>
+    <article className="animate-rise">
+      <button
+        type="button"
+        className="mb-3 -ml-1 inline-flex items-center gap-1 text-[13px] text-sepia hover:text-ink"
+        onClick={() => setSelectedElement(undefined)}
+      >
+        <BackIcon className="h-4 w-4" /> The band
+      </button>
+
+      <header className="flex items-center gap-3">
+        <Avatar character={playerDescription?.character} size={56} ring={!!isMe} />
+        <div className="min-w-0">
+          <h2 className="page-title truncate text-[28px] leading-tight">{playerDescription?.name}</h2>
+          <p className="text-[13px] text-sepia">
+            {isMe ? 'This is you' : playerConversation ? `Talking with ${partnerName ?? 'someone'}` : 'Going about the day'}
+          </p>
         </div>
-        <a
-          className="button text-white shadow-solid text-2xl cursor-pointer pointer-events-auto"
-          onClick={() => setSelectedElement(undefined)}
-        >
-          <h2 className="h-full bg-clay-700">
-            <img className="w-4 h-4 sm:w-5 sm:h-5" src={closeImg} />
-          </h2>
-        </a>
-      </div>
-      {canInvite && (
-        <a
-          className={
-            'mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto' +
-            pendingSuffix('startConversation')
-          }
-          onClick={onStartConversation}
-        >
-          <div className="h-full bg-clay-700 text-center">
-            <span>Start conversation</span>
-          </div>
-        </a>
-      )}
-      {waitingForAccept && (
-        <a className="mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto opacity-50">
-          <div className="h-full bg-clay-700 text-center">
-            <span>Waiting for accept...</span>
-          </div>
-        </a>
-      )}
-      {waitingForNearby && (
-        <a className="mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto opacity-50">
-          <div className="h-full bg-clay-700 text-center">
-            <span>Walking over...</span>
-          </div>
-        </a>
-      )}
-      {inConversationWithMe && (
-        <a
-          className={
-            'mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto' +
-            pendingSuffix('leaveConversation')
-          }
-          onClick={onLeaveConversation}
-        >
-          <div className="h-full bg-clay-700 text-center">
-            <span>Leave conversation</span>
-          </div>
-        </a>
-      )}
-      {haveInvite && (
-        <>
-          <a
-            className={
-              'mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto' +
-              pendingSuffix('acceptInvite')
-            }
-            onClick={onAcceptInvite}
-          >
-            <div className="h-full bg-clay-700 text-center">
-              <span>Accept</span>
-            </div>
-          </a>
-          <a
-            className={
-              'mt-6 button text-white shadow-solid text-xl cursor-pointer pointer-events-auto' +
-              pendingSuffix('rejectInvite')
-            }
-            onClick={onRejectInvite}
-          >
-            <div className="h-full bg-clay-700 text-center">
-              <span>Reject</span>
-            </div>
-          </a>
-        </>
-      )}
-      {!playerConversation && player.activity && player.activity.until > Date.now() && (
-        <div className="box flex-grow mt-6">
-          <h2 className="bg-brown-700 text-base sm:text-lg text-center">
-            {player.activity.description}
-          </h2>
+      </header>
+
+      {(canInvite || waitingForAccept || waitingForNearby || inConversationWithMe || haveInvite) && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {canInvite && (
+            <button className="btn-ink" onClick={onStartConversation}>
+              Start a conversation
+            </button>
+          )}
+          {waitingForAccept && <span className="btn-page opacity-70">Waiting for them to accept…</span>}
+          {waitingForNearby && <span className="btn-page opacity-70">Walking over…</span>}
+          {inConversationWithMe && (
+            <button className="btn-page" onClick={onLeaveConversation}>
+              Leave conversation
+            </button>
+          )}
+          {haveInvite && (
+            <>
+              <button className="btn-ink" onClick={onAcceptInvite}>
+                Accept
+              </button>
+              <button className="btn-page" onClick={onRejectInvite}>
+                Decline
+              </button>
+            </>
+          )}
         </div>
       )}
+
+      {!isMe && playerDescription?.description && (
+        <p className="mt-4 text-[16px] leading-snug text-ink/[0.85]">{playerDescription.description}</p>
+      )}
+
       {humanPlayer && (isMe || inConversationWithMe) && (
-        <div className="mt-6">
+        <div className="mt-5">
           <HumanActions
             engineId={engineId}
             game={game}
@@ -233,36 +162,27 @@ export default function PlayerDetails({
           />
         </div>
       )}
-      <div className="mt-6">
+
+      <div className="mt-5">
         <CivPlayerInfo worldId={worldId} game={game} player={player} />
       </div>
-      <div className="desc mb-6">
-        <p className="leading-tight -m-4 bg-brown-700 text-base sm:text-sm">
-          {!isMe && playerDescription?.description}
-          {isMe && <i>This is you!</i>}
-          {!isMe && inConversationWithMe && (
-            <>
-              <br />
-              <br />(<i>Conversing with you!</i>)
-            </>
-          )}
-        </p>
-      </div>
+
       {!isMe && playerConversation && playerStatus?.kind === 'participating' && (
-        <Messages
-          worldId={worldId}
-          engineId={engineId}
-          inConversationWithMe={inConversationWithMe ?? false}
-          conversation={{ kind: 'active', doc: playerConversation }}
-          humanPlayer={humanPlayer}
-          scrollViewRef={scrollViewRef}
-        />
+        <section className="mt-6">
+          <h3 className="eyebrow text-sepia">Conversation{partnerName ? ` with ${partnerName}` : ''}</h3>
+          <Messages
+            worldId={worldId}
+            engineId={engineId}
+            inConversationWithMe={inConversationWithMe ?? false}
+            conversation={{ kind: 'active', doc: playerConversation }}
+            humanPlayer={humanPlayer}
+            scrollViewRef={scrollViewRef}
+          />
+        </section>
       )}
       {!playerConversation && previousConversation && (
-        <>
-          <div className="box flex-grow">
-            <h2 className="bg-brown-700 text-lg text-center">Previous conversation</h2>
-          </div>
+        <section className="mt-6">
+          <h3 className="eyebrow text-sepia">Last conversation</h3>
           <Messages
             worldId={worldId}
             engineId={engineId}
@@ -271,8 +191,8 @@ export default function PlayerDetails({
             humanPlayer={humanPlayer}
             scrollViewRef={scrollViewRef}
           />
-        </>
+        </section>
       )}
-    </>
+    </article>
   );
 }

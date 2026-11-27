@@ -1,6 +1,6 @@
 import Button from './Button';
 import { toast } from 'react-toastify';
-import interactImg from '../../../assets/interact.svg';
+import { JoinIcon } from '../ui/Icons';
 import { useConvex, useMutation, useQuery } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 // import { SignInButton } from '@clerk/clerk-react';
@@ -68,8 +68,13 @@ export default function InteractButton() {
   //   );
   // }
   return (
-    <Button imgUrl={interactImg} onClick={joinOrLeaveGame}>
-      {isPlaying ? 'Leave' : 'Interact'}
+    <Button
+      icon={<JoinIcon joined={isPlaying} className="w-[18px] h-[18px]" />}
+      onClick={joinOrLeaveGame}
+      pressed={isPlaying}
+      title={isPlaying ? 'Leave the world' : 'Join the world as a person yourself'}
+    >
+      {isPlaying ? 'Leave' : 'Join'}
     </Button>
   );
 }

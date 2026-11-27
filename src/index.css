@@ -2,184 +2,209 @@
 @tailwind components;
 @tailwind utilities;
 
+/* AI Town, civilization edition. The interface is drawn in the same pixel-art language as
+   the world: hand-built nine-slice frames (wood around paper, stone over the map), pixel
+   fonts, square corners, hard shadows, and no blur or gradients anywhere. The frames are
+   tiny SVGs of solid rectangles, scaled up 2x with crisp edges. */
+
 @font-face {
   font-family: 'Upheaval Pro';
   src: url(/assets/fonts/upheaval_pro.ttf);
 }
-
 @font-face {
   font-family: 'VCR OSD Mono';
   src: url(/assets/fonts/vcr_osd_mono.ttf);
 }
 
-.font-display {
-  font-family: 'Upheaval Pro', 'sans-serif';
-}
-
-.font-body {
-  font-family: 'VCR OSD Mono', 'monospace';
-}
-
-.font-system {
-  font-family: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
-}
-
-:root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 214, 219, 220;
-  --background-end-rgb: 255, 255, 255;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --foreground-rgb: 255, 255, 255;
-    --background-start-rgb: 0, 0, 0;
-    --background-end-rgb: 0, 0, 0;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
   }
-}
 
-body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(to bottom, transparent, rgb(var(--background-end-rgb)))
-    rgb(var(--background-start-rgb));
-}
-
-.game-background {
-  background: linear-gradient(rgba(41, 41, 41, 0.8), rgba(41, 41, 41, 0.8)),
-    url(../assets/background.webp);
-  background-blend-mode: hard-light;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
-  background-attachment: fixed;
-}
-
-.game-title {
-  background: linear-gradient(to bottom, #fec742, #dd7c42);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0px 0.08em 0px #6e2146);
-}
-
-.game-frame {
-  border-width: 36px;
-  border-image-source: url(../assets/ui/frame.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 25%;
-}
-
-.game-progress-bar {
-  border: 5px solid rgb(23, 20, 33);
-}
-
-@keyframes moveStripes {
-  to {
-    background-position: calc(100% + 28px) 0;
-  }
-}
-
-.game-progress-bar-progress {
-  background: repeating-linear-gradient(135deg, white, white 10px, #dfdfdf 10px, #dfdfdf 20px);
-  background-size: 200% 100%;
-  background-position: 100% 0;
-  animation: moveStripes 0.5s linear infinite;
-}
-
-@media screen and (min-width: 640px) {
-  .game-frame {
-    border-width: 48px;
-  }
-}
-
-.shadow-solid {
-  text-shadow: 0 0.1em 0 rgba(0, 0, 0, 0.5);
-}
-
-.bubble {
-  border-width: 30px;
-  border-image-source: url(../assets/ui/bubble-left.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 20%;
-}
-
-.bubble-mine {
-  border-image-source: url(../assets/ui/bubble-right.svg);
-}
-
-.box {
-  border-width: 12px;
-  border-image-source: url(../assets/ui/box.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 12.5%;
-}
-
-.desc {
-  border-width: 56px;
-  border-image-source: url(../assets/ui/desc.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 28%;
-}
-
-.chats {
-  border-width: 24px;
-  border-image-source: url(../assets/ui/chats.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 40%;
-}
-
-.login-prompt {
-  border-width: 48px;
-  border-image-source: url(../assets/ui/jewel_box.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 40%;
-}
-
-.button {
-  border-width: 1em;
-  border-image-source: url(../assets/ui/button.svg);
-  border-image-repeat: stretch;
-  border-image-slice: 25%;
-  cursor: pointer;
-}
-
-.button span {
-  display: inline-block;
-  transform: translateY(-15%);
-}
-
-@media (max-width: 640px) {
-  .button {
-    height: 40px;
-    border-width: 0.75em;
+  body {
+    @apply bg-night text-bone font-body;
     font-size: 16px;
+    background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%20shape-rendering='crispEdges'%3E%3Crect%20x='0'%20y='0'%20width='4'%20height='4'%20fill='%231b1410'/%3E%3Crect%20x='0'%20y='0'%20width='1'%20height='1'%20fill='%23211812'/%3E%3Crect%20x='2'%20y='2'%20width='1'%20height='1'%20fill='%23211812'/%3E%3C/svg%3E");
+    background-size: 8px 8px;
+    image-rendering: pixelated;
+    -webkit-font-smoothing: none;
+    -moz-osx-font-smoothing: unset;
   }
 
-  .button > div,
-  .button > span {
-    vertical-align: top;
-    line-height: 1;
+  :focus-visible {
+    outline: 2px dashed theme('colors.ember.DEFAULT');
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: theme('colors.ember.DEFAULT');
+    color: theme('colors.ink');
   }
 }
 
-.button:hover {
-  opacity: 0.8;
+@layer components {
+  /* --- Type ------------------------------------------------------------------------- */
+  .wordmark {
+    @apply font-display text-bone uppercase;
+    letter-spacing: 0.04em;
+    text-shadow: 3px 3px 0 #2b1a10;
+  }
+  .eyebrow {
+    @apply font-body font-bold uppercase text-[12px];
+    letter-spacing: 0.08em;
+  }
+  .page-title {
+    @apply font-display text-ink uppercase;
+    letter-spacing: 0.03em;
+    text-shadow: 2px 2px 0 rgba(176, 136, 80, 0.55);
+  }
+
+  /* --- Windows ---------------------------------------------------------------------- */
+  /* Paper inside a wooden frame: pages you read. */
+  .parchment {
+    @apply text-ink;
+    border: 8px solid transparent;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='12'%20height='12'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='10'%20height='12'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='12'%20height='10'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='10'%20fill='%23a0662f'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='1'%20fill='%23d6974f'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='10'%20fill='%23d6974f'/%3E%3Crect%20x='1'%20y='10'%20width='10'%20height='1'%20fill='%236b4220'/%3E%3Crect%20x='10'%20y='1'%20width='1'%20height='10'%20fill='%236b4220'/%3E%3Crect%20x='3'%20y='3'%20width='6'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='4'%20y='4'%20width='4'%20height='4'%20fill='%23f4e4bc'/%3E%3C/svg%3E") 4 fill / 8px stretch;
+    background-clip: padding-box;
+  }
+  /* Dark wood window: HUD panels on the soil. */
+  .window-dark {
+    @apply text-bone;
+    border: 8px solid transparent;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='12'%20height='12'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='10'%20height='12'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='12'%20height='10'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='10'%20fill='%23a0662f'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='1'%20fill='%23d6974f'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='10'%20fill='%23d6974f'/%3E%3Crect%20x='1'%20y='10'%20width='10'%20height='1'%20fill='%236b4220'/%3E%3Crect%20x='10'%20y='1'%20width='1'%20height='10'%20fill='%236b4220'/%3E%3Crect%20x='3'%20y='3'%20width='6'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='4'%20y='4'%20width='4'%20height='4'%20fill='%23241810'/%3E%3C/svg%3E") 4 fill / 8px stretch;
+  }
+  /* Stone tablet: captions and panels laid over the map. */
+  .panel-dark {
+    @apply text-bone;
+    border: 8px solid transparent;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='12'%20height='12'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='10'%20height='12'%20fill='%2315110e'/%3E%3Crect%20x='0'%20y='1'%20width='12'%20height='10'%20fill='%2315110e'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='10'%20fill='%236f6a62'/%3E%3Crect%20x='1'%20y='1'%20width='10'%20height='1'%20fill='%23a39d92'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='10'%20fill='%23a39d92'/%3E%3Crect%20x='1'%20y='10'%20width='10'%20height='1'%20fill='%234a4640'/%3E%3Crect%20x='10'%20y='1'%20width='1'%20height='10'%20fill='%234a4640'/%3E%3Crect%20x='3'%20y='3'%20width='6'%20height='6'%20fill='%2315110e'/%3E%3Crect%20x='4'%20y='4'%20width='4'%20height='4'%20fill='%23221b16'/%3E%3C/svg%3E") 4 fill / 8px stretch;
+  }
+  /* A sunken box on a page. */
+  .card {
+    @apply bg-vellum p-3;
+    box-shadow: 0 0 0 2px theme('colors.sepia'), inset 2px 2px 0 0 #c9a96a;
+  }
+  /* Dotted pixel divider. */
+  .rule {
+    @apply border-0 my-4;
+    height: 2px;
+    background-image: linear-gradient(90deg, theme('colors.rule') 50%, transparent 50%);
+    background-size: 8px 2px;
+  }
+
+  /* --- Buttons ---------------------------------------------------------------------- */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-2 py-0.5 font-body font-bold text-[15px] leading-none select-none cursor-pointer;
+    border: 6px solid transparent;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23b9783a'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23e0a25e'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23e0a25e'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%237a4a22'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%237a4a22'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+    color: theme('colors.bone');
+    text-shadow: 1px 1px 0 #2b1a10;
+  }
+  .btn:hover {
+    filter: brightness(1.12);
+  }
+  .btn:active,
+  .btn[aria-pressed='true'] {
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%238f5a2a'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%236b4220'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%236b4220'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%23a8703a'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%23a8703a'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+    transform: translateY(2px);
+  }
+  .btn-ghost {
+    @apply btn;
+  }
+  .btn-ink {
+    @apply btn;
+  }
+  .btn-ember {
+    @apply btn;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23f07a22'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23ffc061'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23ffc061'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%23a8460c'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%23a8460c'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+    color: theme('colors.ink');
+    text-shadow: none;
+  }
+  .btn-ember:active {
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23c45a12'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23a8460c'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23a8460c'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%23e06a1a'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%23e06a1a'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+  }
+  .btn-page {
+    @apply btn;
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23f4e4bc'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23fff6dc'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23fff6dc'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%23c9a96a'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%23c9a96a'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+    color: theme('colors.ink');
+    text-shadow: none;
+  }
+  .btn-page:active,
+  .btn-page[aria-pressed='true'] {
+    border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23e6cf98'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23c9a96a'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23c9a96a'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%23f4e4bc'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%23f4e4bc'/%3E%3C/svg%3E") 3 fill / 6px stretch;
+  }
+
+  /* --- Tags and meters ---------------------------------------------------------------- */
+  .chip {
+    @apply inline-flex items-center gap-1 px-1.5 py-px text-[13px] leading-tight;
+    box-shadow: 0 0 0 2px rgba(43, 26, 16, 0.55);
+  }
+  /* RPG-style segmented bar: dark well, solid fill with a lit top edge, notches every 6px. */
+  .meter {
+    @apply block w-full overflow-hidden;
+    height: 10px;
+    background: #3a2414;
+    box-shadow: 0 0 0 2px #2b1a10;
+  }
+  .meter > span {
+    @apply block h-full;
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+    background-image: linear-gradient(90deg, transparent 75%, rgba(43, 26, 16, 0.35) 75%);
+    background-size: 8px 100%;
+    transition: width 400ms steps(6, end);
+  }
+
+  /* --- Scrollbars ----------------------------------------------------------------------- */
+  .scroll-page {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.sepia') theme('colors.vellum');
+  }
+  .scroll-dark {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.char') theme('colors.soot');
+  }
+
+  /* --- The map stage: a dark inner border, like the world is set into the frame. ------- */
+  .stage-vignette {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 4px #2b1a10, inset 0 0 0 6px rgba(0, 0, 0, 0.35);
+  }
 }
 
-.button:active {
-  /* Inlining this image to avoid flashing during loading */
-  border-image-source: url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 16 16' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Crect x='1' y='2' width='14' height='13' fill='%23181425'/%3E%3Crect x='2' y='1' width='12' height='15' fill='%23181425'/%3E%3Crect y='3' width='16' height='11' fill='%23181425'/%3E%3Crect x='2' y='14' width='12' height='1' fill='%23262B44'/%3E%3Crect x='1' y='3' width='14' height='11' fill='%233A4466'/%3E%3Crect x='2' y='2' width='12' height='9' fill='%233A4466'/%3E%3Crect x='1' y='13' width='1' height='1' fill='%23262B44'/%3E%3Crect x='14' y='13' width='1' height='1' fill='%23262B44'/%3E%3C/svg%3E%0A");
+/* --- Toasts as paper slips --------------------------------------------------------------- */
+.Toastify__toast {
+  @apply parchment font-body;
+  border-radius: 0;
+  min-height: 52px;
+  box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.45);
+}
+.Toastify__toast-body {
+  @apply text-ink text-[15px];
+}
+.Toastify__close-button {
+  @apply text-sepia opacity-80;
+}
+.Toastify__progress-bar {
+  background: theme('colors.ember.DEFAULT') !important;
+  height: 4px;
 }
 
-.button:active span {
-  transform: none;
+/* --- Help dialog -------------------------------------------------------------------------- */
+.ReactModal__Overlay {
+  background-color: rgba(18, 12, 8, 0.8) !important;
+  z-index: 40 !important;
 }
 
-p[contenteditable='true']:empty::before {
-  content: attr(placeholder);
-  color: #aaa;
-}
-
-.shape-top-left-corner {
-  clip-path: polygon(0 0, 100% 0, 0 100%);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
 }

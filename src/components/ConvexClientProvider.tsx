@@ -14,6 +14,12 @@ function convexUrl(): string {
   if (!url) {
     throw new Error('Couldn’t find the Convex deployment URL.');
   }
+  // In development with a backend on this machine, talk to it through the Vite dev server
+  // (same origin as the page; see the `/api` proxy in vite.config.ts) so browser extensions
+  // that block connections to 127.0.0.1 can't stop the game from loading.
+  if (import.meta.env.DEV && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(url)) {
+    return window.location.origin;
+  }
   return url;
 }
 

@@ -92,6 +92,7 @@ export function techName(id: string) {
 
 export type CivEventDoc = {
   _id: string;
+  _creationTime: number;
   kind: 'breakthrough' | 'era' | 'taught' | 'built' | 'broadcast' | 'born' | 'died';
   playerId?: string;
   parentIds?: string[];
