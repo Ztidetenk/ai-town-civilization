@@ -132,6 +132,9 @@ export const STRUCTURE_TYPE_IDS = [
   'furnace',
   'observatory',
   'market',
+  'sleeping_mat',
+  'drying_rack',
+  'message_stone',
 ] as const;
 export type StructureTypeId = (typeof STRUCTURE_TYPE_IDS)[number];
 
@@ -472,6 +475,12 @@ export type StructureDef = {
   broadcastsKnowledge?: boolean;
   /** People can post goods for sale here and buy them with shells. */
   market?: boolean;
+  /** Storage that only takes food (anyone hungry may eat from it). */
+  foodOnly?: boolean;
+  /** One person at a time can rest here, recovering this much energy per rest. */
+  restEnergy?: number;
+  /** People who know Symbolic Marking can carve short messages here for others to read. */
+  holdsMarks?: boolean;
 };
 
 export const STRUCTURES: Record<StructureTypeId, StructureDef> = {
@@ -580,6 +589,37 @@ export const STRUCTURES: Record<StructureTypeId, StructureDef> = {
     blocksMovement: true,
     useRadius: 2,
     market: true,
+  },
+  sleeping_mat: {
+    name: 'Sleeping mat',
+    emoji: '🛏️',
+    description: 'Woven reeds on a wooden frame. One person at a time rests here and wakes refreshed.',
+    cost: { fiber: 3, wood: 1 },
+    buildMs: 5000,
+    blocksMovement: false,
+    useRadius: 1,
+    restEnergy: 35,
+  },
+  drying_rack: {
+    name: 'Drying rack',
+    emoji: '🧺',
+    description: 'A rack where the band keeps a shared store of food that anyone hungry can eat from.',
+    cost: { wood: 4, fiber: 2 },
+    buildMs: 8000,
+    blocksMovement: true,
+    useRadius: 1,
+    storageWeight: 30,
+    foodOnly: true,
+  },
+  message_stone: {
+    name: 'Message stone',
+    emoji: '🪨',
+    description: 'A flat standing stone where people carve short messages for whoever passes by.',
+    cost: { stone: 3 },
+    buildMs: 6000,
+    blocksMovement: true,
+    useRadius: 1,
+    holdsMarks: true,
   },
 };
 
@@ -799,6 +839,7 @@ export const TECHS: Record<TechId, TechDef> = {
     unlocks: [
       { kind: 'gather', resource: 'wild_grain' },
       { kind: 'modifier', stat: 'gatherSpeed', multiplier: 1.15 },
+      { kind: 'structure', structure: 'sleeping_mat' },
     ],
   },
   oral_tradition: {
@@ -835,6 +876,7 @@ export const TECHS: Record<TechId, TechDef> = {
       { kind: 'recipe', recipe: 'roast_berries' },
       { kind: 'recipe', recipe: 'roast_grain' },
       { kind: 'modifier', stat: 'energyDecay', multiplier: 0.9 },
+      { kind: 'structure', structure: 'drying_rack' },
     ],
   },
 
@@ -894,7 +936,10 @@ export const TECHS: Record<TechId, TechDef> = {
     prerequisites: ['oral_tradition', 'stone_knapping'],
     requiredResources: { stone: 3 },
     requiredCognitiveProgress: 70,
-    unlocks: [{ kind: 'structure', structure: 'monument' }],
+    unlocks: [
+      { kind: 'structure', structure: 'monument' },
+      { kind: 'structure', structure: 'message_stone' },
+    ],
   },
 
   // --- The Wheel & Transport ---------------------------------------------------

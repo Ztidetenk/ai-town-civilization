@@ -15,6 +15,9 @@ crons.interval(
 
 crons.interval('restart dead worlds', { seconds: 60 }, internal.world.restartDeadWorlds);
 
+// The engine writes observation memories without embeddings; embed them in small batches.
+crons.interval('embed new memories', { seconds: 15 }, internal.agent.memory.embedPendingMemories);
+
 crons.daily('vacuum old entries', { hourUTC: 4, minuteUTC: 20 }, internal.crons.vacuumOldEntries);
 
 export default crons;
@@ -39,6 +42,7 @@ const TablesToVacuum: TableNames[] = [
   // that matters for play (who knows what), so these are safe to age out.
   'researchLogs',
   'civEvents',
+  'agentPlans',
 ];
 
 export const vacuumOldEntries = internalMutation({

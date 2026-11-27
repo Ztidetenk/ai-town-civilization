@@ -9,6 +9,7 @@ import { Descriptions } from '../../data/characters';
 import { AgentDescription } from './agentDescription';
 import { Agent } from './agent';
 import { dispatchCivAction } from './civInputs';
+import { gameDate } from '../../data/calendar';
 
 /** A teaching / joint-research move an agent attached to a conversation message. */
 export const conversationResearch = v.object({
@@ -24,6 +25,8 @@ export const agentInputs = {
     args: {
       operationId: v.string(),
       agentId,
+      // The conversation memory's importance, counted towards the next reflection.
+      importance: v.optional(v.number()),
     },
     handler: (game, now, args) => {
       const agentId = parseGameId('agents', args.agentId);
@@ -40,6 +43,53 @@ export const agentInputs = {
         delete agent.inProgressOperation;
         delete agent.toRemember;
       }
+      if (args.importance !== undefined) {
+        game.addImportance(agent.playerId, Math.max(0, Math.min(10, args.importance)));
+      }
+      return null;
+    },
+  }),
+  finishPlan: inputHandler({
+    args: {
+      operationId: v.string(),
+      agentId,
+      // The game day planned (undefined if planning failed before working it out).
+      day: v.optional(v.number()),
+      outcome: v.string(),
+    },
+    handler: (game, now, args) => {
+      const agent = game.world.agents.get(parseGameId('agents', args.agentId));
+      if (!agent) return null;
+      if (agent.inProgressOperation?.operationId === args.operationId) {
+        delete agent.inProgressOperation;
+      }
+      // Even a failed attempt counts for the day, so a broken LLM can't cause a retry loop;
+      // the agent still decides step by step without a plan.
+      agent.planDay = args.day ?? gameDate(game.world.civ.clock(now), now).day;
+      agent.reactPending = false;
+      agent.lastPlanAt = now;
+      return null;
+    },
+  }),
+  finishReflection: inputHandler({
+    args: {
+      operationId: v.string(),
+      agentId,
+      // Importance still waiting to be reflected on (0 after a reflection).
+      pendingImportance: v.number(),
+      // How many reflections were stored.
+      stored: v.number(),
+    },
+    handler: (game, now, args) => {
+      const agent = game.world.agents.get(parseGameId('agents', args.agentId));
+      if (!agent) return null;
+      if (agent.inProgressOperation?.operationId === args.operationId) {
+        delete agent.inProgressOperation;
+      }
+      // Whatever happened, wait out the cooldown before trying again, and resync the
+      // counter with what the database actually holds.
+      agent.lastReflectionAt = now;
+      agent.importanceSinceReflection = Math.max(0, Math.min(10_000, args.pendingImportance));
       return null;
     },
   }),

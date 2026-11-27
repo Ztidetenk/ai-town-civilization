@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import PixiGame from './PixiGame.tsx';
 
@@ -50,6 +50,10 @@ export default function Game({ onHelp }: { onHelp: () => void }) {
 
   const scrollViewRef = useRef<HTMLDivElement>(null);
   useCivToasts(worldId, game);
+  // Each journal tab opens at its top, not at the previous tab's scroll position.
+  useEffect(() => {
+    scrollViewRef.current?.scrollTo({ top: 0 });
+  }, [tab]);
 
   const select: typeof setSelectedElement = (element) => {
     setSelectedElement(element);
@@ -99,7 +103,7 @@ https://github.com/michalochman/react-pixi-fiber/issues/145#issuecomment-5315492
                 </Stage>
               </div>
               <div className="stage-vignette" />
-              <p className="pointer-events-none absolute left-4 top-3 text-[12px] text-bone/[0.55] animate-rise [animation-delay:300ms]">
+              <p className="pointer-events-none absolute left-3 top-3 bg-night/[0.8] px-2 py-0.5 text-[18px] text-bone/[0.85] animate-rise [animation-delay:300ms]">
                 Drag to look around · scroll to zoom · click someone to read about them
               </p>
               <ChronicleTicker worldId={worldId} game={game} />
@@ -132,7 +136,7 @@ https://github.com/michalochman/react-pixi-fiber/issues/145#issuecomment-5315492
           </nav>
           <div ref={scrollViewRef} className="scroll-page min-h-0 flex-1 overflow-y-auto px-5 py-5">
             {!worldId || !engineId || !game ? (
-              <p className="font-note text-[16px] text-sepia">Opening the journal…</p>
+              <p className="font-note text-[22px] text-sepia">Opening the journal…</p>
             ) : tab === 'chronicle' ? (
               <Chronicle worldId={worldId} game={game} />
             ) : showPerson ? (
@@ -183,7 +187,7 @@ function JournalTabButton({
       aria-selected={active}
       onClick={onClick}
       className={clsx(
-        '-mb-px inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-3 py-2 text-[14px] font-bold transition-colors',
+        '-mb-px inline-flex items-center gap-1.5 rounded-t-md border-b-2 px-3 py-2 text-[20px] font-bold transition-colors',
         active ? 'border-ember text-ink' : 'border-transparent text-sepia hover:text-ink',
       )}
     >
@@ -198,8 +202,8 @@ function Kindling() {
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-ash">
       <FlameMark className="h-14 w-14 animate-flicker" />
-      <p className="font-note text-[17px]">Kindling the fire…</p>
-      <p className="max-w-xs text-center text-[13px] text-ash/70">
+      <p className="font-note text-[22px]">Kindling the fire…</p>
+      <p className="max-w-xs text-center text-[18px] text-ash/70">
         If this takes long, check that the Convex backend is running (`npx convex dev`).
       </p>
     </div>

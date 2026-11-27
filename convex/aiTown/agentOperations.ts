@@ -27,10 +27,14 @@ import {
   buildCognitionContext,
   buildCognitionMessages,
   extractResearchTag,
+  isFarewell,
   parseDecision,
+  roomMakingDrop,
 } from '../agent/cognition';
 import * as embeddingsCache from '../agent/embeddingsCache';
 import * as memory from '../agent/memory';
+import { runReflection } from '../agent/reflection';
+import { runPlanning } from '../agent/planning';
 import { chatCompletion, getLLMConfig } from '../util/llm';
 
 // A plan agreed in conversation guides the next decisions for this long (real time).
@@ -42,6 +46,28 @@ function jsonModeEnabled() {
 }
 import { MAX_PROMPT_MEMORIES, SCRATCHPAD_SIZE } from '../constants';
 
+/** Plans the day, or reconsiders the plan after something important (see `agent/planning.ts`). */
+export const agentPlan = internalAction({
+  args: {
+    worldId: v.id('worlds'),
+    playerId,
+    agentId,
+    operationId: v.string(),
+    mode: v.union(v.literal('day'), v.literal('react')),
+  },
+  handler: async (ctx, args) => {
+    await runPlanning(ctx, args);
+  },
+});
+
+/** Steps back and reflects on recent memories (see `agent/reflection.ts`). */
+export const agentReflect = internalAction({
+  args: { worldId: v.id('worlds'), playerId, agentId, operationId: v.string() },
+  handler: async (ctx, args) => {
+    await runReflection(ctx, args);
+  },
+});
+
 export const agentRememberConversation = internalAction({
   args: {
     worldId: v.id('worlds'),
@@ -51,14 +77,16 @@ export const agentRememberConversation = internalAction({
     operationId: v.string(),
   },
   handler: async (ctx, args) => {
+    let importance: number | undefined;
     try {
-      await rememberConversation(
+      const remembered = await rememberConversation(
         ctx,
         args.worldId,
         args.agentId as GameId<'agents'>,
         args.playerId as GameId<'players'>,
         args.conversationId as GameId<'conversations'>,
       );
+      importance = remembered?.importance;
     } catch (e: any) {
       // A conversation that started and ended within one engine step is never archived,
       // so there's nothing to remember. Still finish the operation below; otherwise the
@@ -72,6 +100,7 @@ export const agentRememberConversation = internalAction({
       args: {
         agentId: args.agentId,
         operationId: args.operationId,
+        importance,
       },
     });
   },
@@ -117,6 +146,18 @@ export const agentGenerateMessage = internalAction({
     const { text: cleaned, research, gift } = extractResearchTag(rawText);
     const text = cleaned || rawText;
 
+    // Once both sides have said goodbye, this message ends the conversation instead of
+    // starting another round of "see you there".
+    let leaving = args.type === 'leave';
+    if (args.type === 'continue' && isFarewell(text)) {
+      const previous = await ctx.runQuery(api.messages.listMessages, {
+        worldId: args.worldId,
+        conversationId: args.conversationId,
+      });
+      const last = previous[previous.length - 1];
+      if (last && last.author !== args.playerId && isFarewell(last.text)) leaving = true;
+    }
+
     await ctx.runMutation(internal.aiTown.agentOperations.agentSendMessage, {
       worldId: args.worldId,
       conversationId: args.conversationId,
@@ -127,7 +168,7 @@ export const agentGenerateMessage = internalAction({
       gift,
       text,
       messageUuid: args.messageUuid,
-      leaveConversation: args.type === 'leave',
+      leaveConversation: leaving,
       operationId: args.operationId,
     });
   },
@@ -354,8 +395,21 @@ export const cognitionData = internalQuery({
             with: lastTalk!.data.type === 'conversation' ? lastTalk!.data.playerIds : [],
           }
         : undefined;
+    // The latest daily plan; the context only uses it if it's for today.
+    const latestPlan = await ctx.db
+      .query('agentPlans')
+      .withIndex('player_day', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .order('desc')
+      .first();
+    // What this agent has seen of the world, and when (may be out of date).
+    const places = await ctx.db
+      .query('knownPlaces')
+      .withIndex('player_object', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .collect();
     return {
+      knownPlaces: places.map(({ objectId, state, seenAt }) => ({ objectId, state, seenAt })),
       agreedPlan,
+      dayPlan: latestPlan ? { day: latestPlan.day, summary: latestPlan.summary, blocks: latestPlan.blocks } : undefined,
       world,
       map,
       names: Object.fromEntries(descriptions.map((d) => [d.playerId, d.name])),
@@ -365,6 +419,20 @@ export const cognitionData = internalQuery({
       scratchpad: scratchpad.map(({ kind, action, text }) => ({ kind, action, text })),
       lastHypothesis: lastHypothesis?.text,
     };
+  },
+});
+
+/** Keeps the agent's latest thought (one row per agent) for the inspector. */
+export const recordThought = internalMutation({
+  args: { worldId: v.id('worlds'), playerId, thought: v.string(), action: v.string() },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query('agentThoughts')
+      .withIndex('player', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
+      .first();
+    const row = { ...args, thought: args.thought.slice(0, 300), action: args.action.slice(0, 200), time: Date.now() };
+    if (existing) await ctx.db.replace(existing._id, row);
+    else await ctx.db.insert('agentThoughts', row);
   },
 });
 
@@ -428,6 +496,7 @@ export const agentThink = internalAction({
     let goalTechId: string | undefined;
     let failure: string | undefined;
     let hypothesis: string | undefined;
+    let thought: string | undefined;
     try {
       const raw = await ctx.runQuery(internal.aiTown.agentOperations.cognitionData, {
         worldId: args.worldId,
@@ -447,6 +516,7 @@ export const agentThink = internalAction({
           args.playerId as GameId<'players'>,
           embedding,
           MAX_PROMPT_MEMORIES,
+          { dayLengthMs: raw.world.civ?.dayLengthMs },
         );
         memories = found.slice(0, MAX_PROMPT_MEMORIES).map((m) => m.description);
       } catch (e: any) {
@@ -466,16 +536,44 @@ export const agentThink = internalAction({
       if (parsed.ok) {
         action = parsed.decision.action;
         goalTechId = parsed.decision.goalTechId;
+        // Two identical failures already: don't try that kind of action a third time,
+        // follow the instinct (the computed hint) instead.
+        const failedKinds = context.repeatedFailures.map((f) => f.split(':')[0]);
+        if (
+          context.suggestion &&
+          failedKinds.includes(action.kind) &&
+          JSON.stringify(context.suggestion.action) !== JSON.stringify(action)
+        ) {
+          console.log(
+            `${context.name} keeps failing at ${action.kind}; following the hint ${JSON.stringify(context.suggestion.action)} instead.`,
+          );
+          action = context.suggestion.action;
+        }
+        // A gather the pack can't hold even one more of: set something down first.
+        const makeRoom = roomMakingDrop({ world: raw.world, playerId: args.playerId }, context, action as any);
+        if (makeRoom) {
+          console.log(`${context.name}'s pack is full; ${JSON.stringify(makeRoom.action)} before gathering.`);
+          action = makeRoom.action;
+        }
         // Only explicit hypotheses are kept (not every passing thought), and only when
         // the idea changed, so research logs stay meaningful and small.
         hypothesis = parsed.decision.hypothesis || undefined;
         console.log(`${context.name} thinks: ${parsed.decision.thought} -> ${JSON.stringify(action)}`);
+        thought = parsed.decision.thought;
       } else {
         failure = parsed.reason;
       }
     } catch (e: any) {
       console.error(`agentThink failed for ${args.playerId}: ${e.message}`);
       failure = `Your mind went blank (${String(e.message).slice(0, 120)}).`;
+    }
+    if (thought) {
+      await ctx.runMutation(internal.aiTown.agentOperations.recordThought, {
+        worldId: args.worldId,
+        playerId: args.playerId,
+        thought,
+        action: JSON.stringify(action),
+      });
     }
     const techId =
       goalTechId ??

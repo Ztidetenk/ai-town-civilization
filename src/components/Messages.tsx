@@ -75,14 +75,14 @@ export function Messages({
         className={clsx('flex flex-col', m.author === humanPlayerId ? 'items-end' : 'items-start')}
       >
         <div className="flex items-baseline gap-2 px-1">
-          <span className="font-display text-[13.5px] text-ink">{m.authorName}</span>
-          <time className="text-[11px] text-sepia" dateTime={m._creationTime.toString()}>
+          <span className="font-display text-[10px] text-ink">{m.authorName}</span>
+          <time className="text-[16px] text-sepia" dateTime={m._creationTime.toString()}>
             {new Date(m._creationTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </div>
         <p
           className={clsx(
-            'mt-0.5 max-w-[92%] rounded-lg px-3 py-2 text-[14.5px] leading-snug',
+            'mt-0.5 max-w-[92%] rounded-lg px-3 py-2 text-[20px] leading-snug',
             m.author === humanPlayerId
               ? 'rounded-tr-sm bg-ember/[0.15] text-ink ring-1 ring-ember/40'
               : 'rounded-tl-sm bg-parchment text-ink ring-1 ring-rule',
@@ -108,7 +108,7 @@ export function Messages({
       if (started) {
         membershipNodes.push({
           node: (
-            <p key={`joined-${playerId}`} className="text-center text-[12px] text-sepia">
+            <p key={`joined-${playerId}`} className="text-center text-[18px] text-sepia">
               {playerName} joined the conversation
             </p>
           ),
@@ -123,7 +123,7 @@ export function Messages({
       const started = conversation.doc.created;
       membershipNodes.push({
         node: (
-          <p key={`joined-${playerId}`} className="text-center text-[12px] text-sepia">
+          <p key={`joined-${playerId}`} className="text-center text-[18px] text-sepia">
             {playerName} joined the conversation
           </p>
         ),
@@ -132,7 +132,7 @@ export function Messages({
       const ended = conversation.doc.ended;
       membershipNodes.push({
         node: (
-          <p key={`left-${playerId}`} className="text-center text-[12px] text-sepia">
+          <p key={`left-${playerId}`} className="text-center text-[18px] text-sepia">
             {playerName} left the conversation
           </p>
         ),
@@ -149,7 +149,7 @@ export function Messages({
       <div className="flex flex-col gap-3">
         {nodes.length > 0 && nodes.map((n) => n.node)}
         {currentlyTyping && currentlyTyping.playerId !== humanPlayerId && (
-          <p key="typing" className="px-1 text-[13px] text-sepia">
+          <p key="typing" className="px-1 text-[18px] text-sepia">
             {currentlyTypingName} is speaking…
           </p>
         )}

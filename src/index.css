@@ -3,18 +3,10 @@
 @tailwind utilities;
 
 /* AI Town, civilization edition. The interface is drawn in the same pixel-art language as
-   the world: hand-built nine-slice frames (wood around paper, stone over the map), pixel
-   fonts, square corners, hard shadows, and no blur or gradients anywhere. The frames are
-   tiny SVGs of solid rectangles, scaled up 2x with crisp edges. */
-
-@font-face {
-  font-family: 'Upheaval Pro';
-  src: url(/assets/fonts/upheaval_pro.ttf);
-}
-@font-face {
-  font-family: 'VCR OSD Mono';
-  src: url(/assets/fonts/vcr_osd_mono.ttf);
-}
+   the world: hand-built nine-slice frames (wood around paper, stone over the map), 8-bit
+   fonts (Press Start 2P and VT323), square corners, hard shadows, and no blur or
+   gradients anywhere. The frames are tiny SVGs of solid rectangles, scaled up 2x with
+   crisp edges. */
 
 @layer base {
   html,
@@ -23,9 +15,14 @@
     height: 100%;
   }
 
+  /* The pixel fonts have a single weight; faked bold or italic smears them. */
+  * {
+    font-synthesis: none;
+  }
+
   body {
     @apply bg-night text-bone font-body;
-    font-size: 16px;
+    font-size: 20px;
     background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%20shape-rendering='crispEdges'%3E%3Crect%20x='0'%20y='0'%20width='4'%20height='4'%20fill='%231b1410'/%3E%3Crect%20x='0'%20y='0'%20width='1'%20height='1'%20fill='%23211812'/%3E%3Crect%20x='2'%20y='2'%20width='1'%20height='1'%20fill='%23211812'/%3E%3C/svg%3E");
     background-size: 8px 8px;
     image-rendering: pixelated;
@@ -52,7 +49,7 @@
     text-shadow: 3px 3px 0 #2b1a10;
   }
   .eyebrow {
-    @apply font-body font-bold uppercase text-[12px];
+    @apply font-body font-bold uppercase text-[18px];
     letter-spacing: 0.08em;
   }
   .page-title {
@@ -96,7 +93,7 @@
 
   /* --- Buttons ---------------------------------------------------------------------- */
   .btn {
-    @apply inline-flex items-center justify-center gap-2 px-2 py-0.5 font-body font-bold text-[15px] leading-none select-none cursor-pointer;
+    @apply inline-flex items-center justify-center gap-2 px-2 py-0.5 font-body font-bold text-[20px] leading-none select-none cursor-pointer;
     border: 6px solid transparent;
     border-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'%20shape-rendering='crispEdges'%3E%3Crect%20x='1'%20y='0'%20width='6'%20height='8'%20fill='%232b1a10'/%3E%3Crect%20x='0'%20y='1'%20width='8'%20height='6'%20fill='%232b1a10'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='6'%20fill='%23b9783a'/%3E%3Crect%20x='1'%20y='1'%20width='6'%20height='1'%20fill='%23e0a25e'/%3E%3Crect%20x='1'%20y='1'%20width='1'%20height='5'%20fill='%23e0a25e'/%3E%3Crect%20x='1'%20y='6'%20width='6'%20height='1'%20fill='%237a4a22'/%3E%3Crect%20x='6'%20y='2'%20width='1'%20height='5'%20fill='%237a4a22'/%3E%3C/svg%3E") 3 fill / 6px stretch;
     color: theme('colors.bone');
@@ -138,7 +135,7 @@
 
   /* --- Tags and meters ---------------------------------------------------------------- */
   .chip {
-    @apply inline-flex items-center gap-1 px-1.5 py-px text-[13px] leading-tight;
+    @apply inline-flex items-center gap-1 px-1.5 py-px text-[18px] leading-tight;
     box-shadow: 0 0 0 2px rgba(43, 26, 16, 0.55);
   }
   /* RPG-style segmented bar: dark well, solid fill with a lit top edge, notches every 6px. */
@@ -183,7 +180,7 @@
   box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.45);
 }
 .Toastify__toast-body {
-  @apply text-ink text-[15px];
+  @apply text-ink text-[20px];
 }
 .Toastify__close-button {
   @apply text-sepia opacity-80;

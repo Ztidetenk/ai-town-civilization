@@ -16,8 +16,12 @@ import {
   WORK_ENERGY_PER_MINUTE,
 } from '../constants';
 import {
+  MARK_MS,
+  REST_MS,
   completeBuild,
   completeCraft,
+  completeMark,
+  completeRest,
   findGatherSource,
   gatherDurationMs,
   gatherProblem,
@@ -199,6 +203,37 @@ function tickTask(game: Game, now: number, player: Player) {
     }
     if (now >= task.until) {
       finishTask(game, player, completeCraft(game, now, player, task.recipeId));
+    }
+    return;
+  }
+
+  if (task.kind === 'rest' || task.kind === 'mark') {
+    const structure = game.world.structures.get(parseGameId('structures', task.structureId));
+    if (!structure) {
+      finishTask(game, player, { ok: false, reason: `The ${task.kind === 'rest' ? 'sleeping mat' : 'message stone'} is gone.` });
+      return;
+    }
+    const reach = structureReach(structure);
+    if (task.until === 0) {
+      if (inReach(player, structure, reach)) {
+        task.until = now + (task.kind === 'rest' ? REST_MS : MARK_MS);
+      } else if (!player.pathfinding) {
+        finishTask(game, player, unreachable);
+      }
+      return;
+    }
+    if (!inReach(player, structure, reach)) {
+      finishTask(game, player, { ok: false, reason: `Wandered away.` });
+      return;
+    }
+    if (now >= task.until) {
+      finishTask(
+        game,
+        player,
+        task.kind === 'rest'
+          ? completeRest(game, player, task.structureId)
+          : completeMark(game, now, player, task.structureId, task.text),
+      );
     }
     return;
   }

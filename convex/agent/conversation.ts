@@ -52,7 +52,7 @@ export async function startConversationMessage(
   prompt.push(...untrustedMemoryInstructions(memories));
   if (memoryWithOtherPlayer) {
     prompt.push(
-      `Be sure to include some detail or question about a previous conversation in your greeting.`,
+      `You may mention a previous conversation briefly, but move on to something new: an open problem, a result, or a plan.`,
     );
   }
   const lastPrompt = `${player.name} to ${otherPlayer.name}:`;
@@ -216,7 +216,7 @@ function agentPrompts(
   const prompt = [];
   if (agent) {
     prompt.push(`About you: ${agent.identity}`);
-    prompt.push(`Your goals for the conversation: ${agent.plan}`);
+    prompt.push(`Your lifelong aims (some may already be achieved; see below): ${agent.plan}`);
   }
   if (otherAgent) {
     prompt.push(`About ${otherPlayer.name}: ${otherAgent.identity}`);

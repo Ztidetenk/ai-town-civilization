@@ -1,3 +1,4 @@
+import { gameDate } from '../../data/calendar';
 import * as gentle from '../../data/gentle';
 import { MAX_PROMPT_ENTITIES, MIN_LLM_COOLDOWN_MS } from '../constants';
 import { Agent } from '../aiTown/agent';
@@ -16,6 +17,7 @@ import {
   parseDecision,
   researchConversationPrompt,
   tooSimilar,
+  isFarewell,
 } from './cognition';
 
 const T0 = 1_700_000_000_000;
@@ -240,6 +242,7 @@ describe('agent tick', () => {
   test('thinks at most once per cooldown, even if every action is instant', () => {
     const game = makeGame();
     const { agent } = addAgent(game, 0);
+    agent.planDay = gameDate(game.world.civ.clock(T0), T0).day; // today is already planned
     tickAgents(game, T0);
     expect(game.pendingOperations.map((o) => o.name)).toEqual(['agentThink']);
     const opId = agent.inProgressOperation!.operationId;
@@ -326,5 +329,34 @@ describe('echo detection', () => {
     const a = "I'll gather the flint and you shape the knives. Then we test the woods.";
     expect(tooSimilar(a, "I'll gather the flint and you shape the knives, then we test the woods!")).toBe(true);
     expect(tooSimilar(a, 'Good idea. I found a reed bed by the river; I can twist some cordage.')).toBe(false);
+  });
+});
+
+describe('conversation focus', () => {
+  test('shared knowledge is marked as settled and fresh open problems are offered', () => {
+    const known = ['observation', 'foraging', 'fire', 'cooking'];
+    const lines = researchConversationPrompt(
+      { name: 'Alice', knownTech: known },
+      { name: 'Pete', knownTech: known },
+      [],
+      'fire',
+    ).join('\n');
+    expect(lines).toMatch(/You both already understand .*Fire Making.*settled/);
+    // A goal that's already achieved isn't pushed as something to work toward.
+    expect(lines).not.toMatch(/You are working toward Fire Making/);
+    expect(lines).toMatch(/Ideas you could work out together: |Open problems you could raise: /);
+  });
+});
+
+describe('farewells', () => {
+  test('short sign-offs count as farewells; content with a goodbye does not', () => {
+    expect(isFarewell('See you at the fire pit at 1 pm for the test.')).toBe(true);
+    expect(isFarewell('Goodbye for now, Pete.')).toBe(true);
+    expect(isFarewell('I will gather flint now.')).toBe(false);
+    expect(
+      isFarewell(
+        'I think the clay hardens because the fire drives out the water, so we should bake the tablets longer and test which symbols survive; see you later.',
+      ),
+    ).toBe(false);
   });
 });

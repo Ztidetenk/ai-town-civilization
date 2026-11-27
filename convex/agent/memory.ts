@@ -1,8 +1,22 @@
 import { v } from 'convex/values';
-import { ActionCtx, DatabaseReader, internalMutation, internalQuery } from '../_generated/server';
+import {
+  ActionCtx,
+  DatabaseReader,
+  DatabaseWriter,
+  internalAction,
+  internalMutation,
+  internalQuery,
+} from '../_generated/server';
 import { Doc, Id } from '../_generated/dataModel';
 import { internal } from '../_generated/api';
-import { LLMMessage, chatCompletion, fetchEmbedding } from '../util/llm';
+import { LLMMessage, chatCompletion, fetchEmbedding, fetchEmbeddingBatch } from '../util/llm';
+import { GAME_DAY_MS } from '../../data/calendar';
+import {
+  MAX_OBSERVATIONS_PER_PLAYER,
+  clampImportance,
+  cosineSimilarity,
+  rankMemories,
+} from './memoryStream';
 import { asyncMap } from '../util/asyncMap';
 import { GameId, agentId, conversationId, playerId } from '../aiTown/ids';
 import { SerializedPlayer } from '../aiTown/player';
@@ -83,8 +97,9 @@ export async function rememberConversation(
     },
     embedding,
   });
-  await reflectOnMemories(ctx, worldId, playerId);
-  return description;
+  // Reflection is scheduled by the engine once enough importance has built up (see
+  // `agent/reflection.ts`); report this memory's importance towards that total.
+  return { description, importance };
 }
 
 export const loadConversation = internalQuery({
@@ -157,77 +172,183 @@ export const loadConversation = internalQuery({
   },
 });
 
+export type RetrievedMemory = Memory & {
+  scores: { recency: number; importance: number; relevance: number; score: number };
+};
+
+/**
+ * Retrieves the `n` memories that best fit a query, by Park et al.'s score: recency
+ * (0.995 decay per game hour since last access) + importance + relevance (cosine
+ * similarity), each min-max normalised over the candidates. Candidates are the closest
+ * embeddings plus the most recent and most important memories, so a fresh or momentous
+ * memory isn't missed just because it's phrased differently (or isn't embedded yet).
+ * Retrieved memories count as accessed, which refreshes their recency.
+ */
 export async function searchMemories(
   ctx: ActionCtx,
   playerId: GameId<'players'>,
   searchEmbedding: number[],
   n: number = 3,
-) {
+  opts: { dayLengthMs?: number; touch?: boolean } = {},
+): Promise<RetrievedMemory[]> {
   const candidates = await ctx.vectorSearch('memoryEmbeddings', 'embedding', {
     vector: searchEmbedding,
     filter: (q) => q.eq('playerId', playerId),
-    limit: n * MEMORY_OVERFETCH,
+    limit: Math.min(256, n * MEMORY_OVERFETCH),
   });
-  const rankedMemories = await ctx.runMutation(selfInternal.rankAndTouchMemories, {
+  return await ctx.runMutation(selfInternal.rankAndTouchMemories, {
+    playerId,
     candidates,
+    queryEmbedding: searchEmbedding,
     n,
+    dayLengthMs: opts.dayLengthMs ?? GAME_DAY_MS,
+    touch: opts.touch ?? true,
   });
-  return rankedMemories.map(({ memory }) => memory);
 }
 
-function makeRange(values: number[]) {
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  return [min, max] as const;
-}
-
-function normalize(value: number, range: readonly [number, number]) {
-  const [min, max] = range;
-  return (value - min) / (max - min);
-}
+// Extra candidates beyond the vector search.
+const RECENT_CANDIDATES = 20;
+const IMPORTANT_CANDIDATES = 10;
 
 export const rankAndTouchMemories = internalMutation({
   args: {
+    playerId,
     candidates: v.array(v.object({ _id: v.id('memoryEmbeddings'), _score: v.number() })),
+    queryEmbedding: v.array(v.float64()),
     n: v.number(),
+    dayLengthMs: v.number(),
+    // Observers (the inspector) look without refreshing the memories' recency.
+    touch: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<RetrievedMemory[]> => {
     const ts = Date.now();
-    const relatedMemories = await asyncMap(args.candidates, async ({ _id }) => {
+    const pool = new Map<Id<'memories'>, { memory: Memory; relevance?: number }>();
+    for (const { _id, _score } of args.candidates) {
       const memory = await ctx.db
         .query('memories')
         .withIndex('embeddingId', (q) => q.eq('embeddingId', _id))
         .first();
-      if (!memory) throw new Error(`Memory for embedding ${_id} not found`);
-      return memory;
-    });
-
-    // TODO: fetch <count> recent memories and <count> important memories
-    // so we don't miss them in case they were a little less relevant.
-    const recencyScore = relatedMemories.map((memory) => {
-      const hoursSinceAccess = (ts - memory.lastAccess) / 1000 / 60 / 60;
-      return 0.99 ** Math.floor(hoursSinceAccess);
-    });
-    const relevanceRange = makeRange(args.candidates.map((c) => c._score));
-    const importanceRange = makeRange(relatedMemories.map((m) => m.importance));
-    const recencyRange = makeRange(recencyScore);
-    const memoryScores = relatedMemories.map((memory, idx) => ({
-      memory,
-      overallScore:
-        normalize(args.candidates[idx]._score, relevanceRange) +
-        normalize(memory.importance, importanceRange) +
-        normalize(recencyScore[idx], recencyRange),
-    }));
-    memoryScores.sort((a, b) => b.overallScore - a.overallScore);
-    const accessed = memoryScores.slice(0, args.n);
-    await asyncMap(accessed, async ({ memory }) => {
-      if (memory.lastAccess < ts - MEMORY_ACCESS_THROTTLE) {
-        await ctx.db.patch(memory._id, { lastAccess: ts });
+      // Embeddings can outlive their memory after vacuuming; skip those.
+      if (memory) pool.set(memory._id, { memory, relevance: _score });
+    }
+    const recent = await ctx.db
+      .query('memories')
+      .withIndex('playerId', (q) => q.eq('playerId', args.playerId))
+      .order('desc')
+      .take(RECENT_CANDIDATES);
+    const important = await ctx.db
+      .query('memories')
+      .withIndex('playerId_importance', (q) => q.eq('playerId', args.playerId))
+      .order('desc')
+      .take(IMPORTANT_CANDIDATES);
+    for (const memory of [...recent, ...important]) {
+      if (pool.has(memory._id)) continue;
+      let relevance: number | undefined;
+      if (memory.embeddingId) {
+        const embedding = await ctx.db.get(memory.embeddingId);
+        if (embedding) relevance = cosineSimilarity(args.queryEmbedding, embedding.embedding);
       }
-    });
-    return accessed;
+      pool.set(memory._id, { memory, relevance });
+    }
+    const ranked = rankMemories(
+      [...pool.values()].map(({ memory, relevance }) => ({
+        item: memory,
+        lastAccess: memory.lastAccess,
+        importance: memory.importance,
+        relevance,
+      })),
+      ts,
+      args.dayLengthMs,
+    ).slice(0, args.n);
+    // Touch what was retrieved, at most once per game hour.
+    const throttle = args.dayLengthMs / 24;
+    for (const { item } of ranked) {
+      if (args.touch !== false && item.lastAccess < ts - throttle) {
+        await ctx.db.patch(item._id, { lastAccess: ts });
+      }
+    }
+    return ranked.map(({ item, recency, importance, relevance, score }) => ({
+      ...item,
+      scores: { recency, importance, relevance, score },
+    }));
   },
 });
+
+// ---------------------------------------------------------------------------
+// Embedding observations in batches
+// ---------------------------------------------------------------------------
+
+const EMBED_BATCH = 16;
+
+/** Memories written by the engine that still need an embedding. */
+export const pendingEmbeddings = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const rows = await ctx.db
+      .query('memories')
+      .withIndex('embeddingId', (q) => q.eq('embeddingId', undefined))
+      .take(EMBED_BATCH);
+    return rows.map((r) => ({ _id: r._id, playerId: r.playerId, description: r.description }));
+  },
+});
+
+/** Embeds a batch of new observations in one call to the embedding model. */
+export const embedPendingMemories = internalAction({
+  args: {},
+  handler: async (ctx): Promise<number> => {
+    const pending = await ctx.runQuery(selfInternal.pendingEmbeddings, {});
+    if (pending.length === 0) return 0;
+    const { embeddings } = await fetchEmbeddingBatch(pending.map((p) => p.description));
+    await ctx.runMutation(selfInternal.attachEmbeddings, {
+      items: pending.map((p, i) => ({ memoryId: p._id, playerId: p.playerId, embedding: embeddings[i] })),
+    });
+    return pending.length;
+  },
+});
+
+export const attachEmbeddings = internalMutation({
+  args: {
+    items: v.array(v.object({ memoryId: v.id('memories'), playerId, embedding: v.array(v.float64()) })),
+  },
+  handler: async (ctx, { items }) => {
+    const players = new Set<string>();
+    for (const { memoryId, playerId, embedding } of items) {
+      const memory = await ctx.db.get(memoryId);
+      if (!memory || memory.embeddingId) continue;
+      const embeddingId = await ctx.db.insert('memoryEmbeddings', { playerId, embedding });
+      await ctx.db.patch(memoryId, { embeddingId });
+      players.add(playerId);
+    }
+    for (const p of players) await pruneObservations(ctx.db, p);
+  },
+});
+
+/**
+ * Keeps the newest MAX_OBSERVATIONS_PER_PLAYER observations for a person. Older ones are
+ * deleted (with their embeddings) unless a reflection cites them as evidence.
+ */
+async function pruneObservations(db: DatabaseWriter, player: string) {
+  const observations = await db
+    .query('memories')
+    .withIndex('playerId_type', (q) => q.eq('playerId', player).eq('data.type', 'observation'))
+    .order('desc')
+    .collect();
+  const stale = observations.slice(MAX_OBSERVATIONS_PER_PLAYER);
+  if (stale.length === 0) return;
+  const reflections = await db
+    .query('memories')
+    .withIndex('playerId_type', (q) => q.eq('playerId', player).eq('data.type', 'reflection'))
+    .collect();
+  const cited = new Set<string>();
+  for (const r of reflections) {
+    if (r.data.type === 'reflection') r.data.relatedMemoryIds.forEach((id) => cited.add(id));
+  }
+  for (const m of stale) {
+    if (cited.has(m._id)) continue;
+    if (m.embeddingId) await db.delete(m.embeddingId);
+    await db.delete(m._id);
+  }
+}
 
 export const loadMessages = internalQuery({
   args: {
@@ -250,24 +371,17 @@ async function calculateImportance(description: string) {
     messages: [
       {
         role: 'user',
-        content: `On the scale of 0 to 9, where 0 is purely mundane (e.g., brushing teeth, making bed) and 9 is extremely poignant (e.g., a break up, college acceptance), rate the likely poignancy of the following piece of memory.
+        content: `On the scale of 1 to 10, where 1 is purely mundane (e.g., picking berries, walking to the river) and 10 is extremely poignant (e.g., a death in the band, a child being born, discovering fire), rate the likely poignancy of the following piece of memory.
       Memory: ${description}
-      Answer on a scale of 0 to 9. Respond with number only, e.g. "5"`,
+      Answer on a scale of 1 to 10. Respond with number only, e.g. "5"`,
       },
     ],
     temperature: 0.0,
-    max_tokens: 1,
+    max_tokens: 2,
   });
-
-  let importance = parseFloat(importanceRaw);
-  if (isNaN(importance)) {
-    importance = +(importanceRaw.match(/\d+/)?.[0] ?? NaN);
-  }
-  if (isNaN(importance)) {
-    console.debug('Could not parse memory importance from: ', importanceRaw);
-    importance = 5;
-  }
-  return importance;
+  const parsed = parseFloat(importanceRaw) || +(importanceRaw.match(/\d+/)?.[0] ?? NaN);
+  if (isNaN(parsed)) console.debug('Could not parse memory importance from: ', importanceRaw);
+  return clampImportance(parsed);
 }
 
 const { embeddingId: _embeddingId, ...memoryFieldsWithoutEmbeddingId } = memoryFields;
@@ -292,7 +406,6 @@ export const insertMemory = internalMutation({
 
 export const insertReflectionMemories = internalMutation({
   args: {
-    worldId: v.id('worlds'),
     playerId,
     reflections: v.array(
       v.object({
@@ -321,119 +434,6 @@ export const insertReflectionMemories = internalMutation({
         },
       });
     }
-  },
-});
-
-async function reflectOnMemories(
-  ctx: ActionCtx,
-  worldId: Id<'worlds'>,
-  playerId: GameId<'players'>,
-) {
-  const { memories, lastReflectionTs, name } = await ctx.runQuery(
-    internal.agent.memory.getReflectionMemories,
-    {
-      worldId,
-      playerId,
-      numberOfItems: 100,
-    },
-  );
-
-  // should only reflect if lastest 100 items have importance score of >500
-  const sumOfImportanceScore = memories
-    .filter((m) => m._creationTime > (lastReflectionTs ?? 0))
-    .reduce((acc, curr) => acc + curr.importance, 0);
-  const shouldReflect = sumOfImportanceScore > 500;
-
-  if (!shouldReflect) {
-    return false;
-  }
-  console.debug('sum of importance score = ', sumOfImportanceScore);
-  console.debug('Reflecting...');
-  const prompt = ['[no prose]', '[Output only JSON]', `You are ${name}, statements about you:`];
-  memories.forEach((m, idx) => {
-    prompt.push(`Statement ${idx}: ${m.description}`);
-  });
-  prompt.push('What 3 high-level insights can you infer from the above statements?');
-  prompt.push(
-    'Return in JSON format, where the key is a list of input statements that contributed to your insights and value is your insight. Make the response parseable by Typescript JSON.parse() function. DO NOT escape characters or include "\n" or white space in response.',
-  );
-  prompt.push(
-    'Example: [{insight: "...", statementIds: [1,2]}, {insight: "...", statementIds: [1]}, ...]',
-  );
-
-  const { content: reflection } = await chatCompletion({
-    messages: [
-      {
-        role: 'user',
-        content: prompt.join('\n'),
-      },
-    ],
-  });
-
-  try {
-    const insights = JSON.parse(reflection) as { insight: string; statementIds: number[] }[];
-    const memoriesToSave = await asyncMap(insights, async (item) => {
-      const relatedMemoryIds = item.statementIds.map((idx: number) => memories[idx]._id);
-      const importance = await calculateImportance(item.insight);
-      const { embedding } = await fetchEmbedding(item.insight);
-      console.debug('adding reflection memory...', item.insight);
-      return {
-        description: item.insight,
-        embedding,
-        importance,
-        relatedMemoryIds,
-      };
-    });
-
-    await ctx.runMutation(selfInternal.insertReflectionMemories, {
-      worldId,
-      playerId,
-      reflections: memoriesToSave,
-    });
-  } catch (e) {
-    console.error('error saving or parsing reflection', e);
-    console.debug('reflection', reflection);
-    return false;
-  }
-  return true;
-}
-export const getReflectionMemories = internalQuery({
-  args: { worldId: v.id('worlds'), playerId, numberOfItems: v.number() },
-  handler: async (ctx, args) => {
-    const world = await ctx.db.get(args.worldId);
-    if (!world) {
-      throw new Error(`World ${args.worldId} not found`);
-    }
-    const player = world.players.find((p) => p.id === args.playerId);
-    if (!player) {
-      throw new Error(`Player ${args.playerId} not found`);
-    }
-    const playerDescription = await ctx.db
-      .query('playerDescriptions')
-      .withIndex('worldId', (q) => q.eq('worldId', args.worldId).eq('playerId', args.playerId))
-      .first();
-    if (!playerDescription) {
-      throw new Error(`Player description for ${args.playerId} not found`);
-    }
-    const memories = await ctx.db
-      .query('memories')
-      .withIndex('playerId', (q) => q.eq('playerId', player.id))
-      .order('desc')
-      .take(args.numberOfItems);
-
-    const lastReflection = await ctx.db
-      .query('memories')
-      .withIndex('playerId_type', (q) =>
-        q.eq('playerId', args.playerId).eq('data.type', 'reflection'),
-      )
-      .order('desc')
-      .first();
-
-    return {
-      name: playerDescription.name,
-      memories,
-      lastReflectionTs: lastReflection?._creationTime,
-    };
   },
 });
 

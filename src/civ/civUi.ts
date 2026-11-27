@@ -61,6 +61,8 @@ export function playerBadge(world: World, player: Player): string | undefined {
   }
   if (task?.kind === 'craft') return '🔨';
   if (task?.kind === 'build') return '🏗️';
+  if (task?.kind === 'rest') return '💤';
+  if (task?.kind === 'mark') return '🪨';
   // Otherwise show the most impressive equipment carried.
   const priority = ['cart', 'bronze_pickaxe', 'bronze_axe', 'stone_pickaxe', 'stone_axe', 'hoe', 'flint_knife'];
   const item = priority.find((i) => (player.inventory[i] ?? 0) > 0);
@@ -82,6 +84,8 @@ export function taskLabel(world: World, player: Player, now: number): string | u
     const name = isRecipeId(task.recipeId) ? RECIPES[task.recipeId].name : task.recipeId;
     return `${walking ? `Walking to ${name.toLowerCase()}` : name}${remaining}`;
   }
+  if (task.kind === 'rest') return walking ? 'Walking to the sleeping mat' : `Resting${remaining}`;
+  if (task.kind === 'mark') return walking ? 'Walking to the message stone' : `Carving "${task.text}"${remaining}`;
   const name = isStructureTypeId(task.structureType) ? STRUCTURES[task.structureType].name : task.structureType;
   return `${walking ? 'Walking to build' : 'Building'} a ${name.toLowerCase()}${remaining}`;
 }

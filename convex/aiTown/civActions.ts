@@ -622,6 +622,9 @@ export function transferItems(
   if (quantity < 1) return fail(`Quantity must be at least 1.`);
   const item = args.itemId;
   const counts = { [item]: quantity };
+  if (args.direction === 'deposit' && STRUCTURES[structure.type].foodOnly && !ITEMS[item].food) {
+    return fail(`The ${STRUCTURES[structure.type].name.toLowerCase()} is only for food.`);
+  }
   if (args.direction === 'deposit') {
     if ((player.inventory[item] ?? 0) < quantity) return fail(`You don't have ${describeItems(counts)}.`);
     const stored = Object.entries(structure.contents).reduce(
@@ -643,6 +646,23 @@ export function transferItems(
   removeItems(structure.contents, counts);
   addItems(player.inventory, counts);
   return ok(`Took ${describeItems(counts)}.`);
+}
+
+/** Sets items down for good, to free carry weight. */
+export function dropItems(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { itemId: string; quantity: number },
+): ActionResult {
+  if (!isItemId(args.itemId)) return fail(`"${args.itemId}" isn't a known item.`);
+  const quantity = Math.floor(args.quantity);
+  if (quantity < 1) return fail(`Quantity must be at least 1.`);
+  const have = player.inventory[args.itemId] ?? 0;
+  if (have < 1) return fail(`You aren't carrying any ${ITEMS[args.itemId].name.toLowerCase()}.`);
+  const counts = { [args.itemId]: Math.min(quantity, have) };
+  removeItems(player.inventory, counts);
+  return ok(`Set down ${describeItems(counts)} to lighten your load.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -857,6 +877,151 @@ export function teach(
 }
 
 // ---------------------------------------------------------------------------
+// Interactive objects: sleeping mats, drying racks, message stones
+// ---------------------------------------------------------------------------
+
+/** How long a rest on a sleeping mat takes. */
+export const REST_MS = 20_000;
+/** How long carving a message takes. */
+export const MARK_MS = 6_000;
+export const MAX_MARK_CHARS = 80;
+
+/** A short description of an object's current state, as someone looking at it would see. */
+export function objectState(game: Game, now: number, s: Structure): string {
+  const def = STRUCTURES[s.type];
+  if (s.type === 'campfire') {
+    return (s.fuelUntil ?? 0) > now ? 'burning' : 'burnt out';
+  }
+  if (def.restEnergy) {
+    const occupant = matOccupant(game, s.id);
+    return occupant ? `occupied by ${game.playerDescriptions.get(occupant.id)?.name ?? 'someone'}` : 'free';
+  }
+  if (def.holdsMarks) {
+    const n = s.markCount ?? 0;
+    return n === 0 ? 'blank' : `${n} mark${n === 1 ? '' : 's'} carved`;
+  }
+  if (def.produces) return `${Math.floor(s.stock ?? 0)} ${ITEMS[def.produces.item].name.toLowerCase()} ready`;
+  if (def.storageWeight !== undefined) {
+    const held = Object.entries(s.contents ?? {}).filter(([, q]) => q > 0);
+    return held.length === 0
+      ? 'empty'
+      : `holds ${held.map(([i, q]) => `${q} ${isItemId(i) ? ITEMS[i].name.toLowerCase() : i}`).join(', ')}`;
+  }
+  if (def.market) return `${s.offers?.length ?? 0} goods for sale`;
+  return 'standing';
+}
+
+/** Who is resting on a sleeping mat right now, if anyone. */
+export function matOccupant(game: Game, structureId: string): Player | undefined {
+  for (const p of game.world.players.values()) {
+    if (p.task?.kind === 'rest' && p.task.structureId === structureId) return p;
+  }
+  return undefined;
+}
+
+export function startRest(game: Game, now: number, player: Player, args: { structureId: string }): ActionResult {
+  if (inConversation(game, player)) return fail(`You're in a conversation; finish it before resting.`);
+  const id = tryParse('structures', args.structureId);
+  const mat = id && game.world.structures.get(id);
+  if (!mat || !STRUCTURES[mat.type].restEnergy) {
+    return fail(`There's no sleeping mat at "${args.structureId}". Build one, or pick one from the nearby list.`);
+  }
+  const occupant = matOccupant(game, mat.id);
+  if (occupant && occupant.id !== player.id) {
+    const name = game.playerDescriptions.get(occupant.id)?.name ?? 'Someone';
+    return fail(`${name} is already resting on that mat.`);
+  }
+  if (player.energy >= 95) return fail(`You're not tired.`);
+  const walk = walkWithinReach(game, now, player, mat, structureReach(mat), true);
+  if (typeof walk !== 'string') return walk;
+  if (player.task) cancelTask(game, player, `Stopped ${player.task.kind} to rest instead.`);
+  player.task = { kind: 'rest', structureId: mat.id, started: now, until: walk === 'here' ? now + REST_MS : 0 };
+  return ok(walk === 'here' ? `Lying down to rest.` : `Walking to the sleeping mat to rest.`);
+}
+
+export function completeRest(game: Game, player: Player, structureId: string): ActionResult {
+  const id = tryParse('structures', structureId);
+  const mat = id && game.world.structures.get(id);
+  const energy = (mat && STRUCTURES[mat.type].restEnergy) || 0;
+  player.energy = Math.min(MAX_ENERGY, player.energy + energy);
+  return ok(`Rested on the sleeping mat and woke refreshed: energy ${round1(player.energy)}.`);
+}
+
+/** Keeps a message short, single-line and printable. */
+export function cleanMark(text: string) {
+  return text
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\[\[[^\]]*\]\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_MARK_CHARS);
+}
+
+export function startMark(
+  game: Game,
+  now: number,
+  player: Player,
+  args: { structureId: string; text: string },
+): ActionResult {
+  if (inConversation(game, player)) return fail(`You're in a conversation; finish it before carving.`);
+  if (!knows(game.world, player, 'symbolic_marking')) {
+    return fail(`You can't carve messages yet; that takes Symbolic Marking.`);
+  }
+  const id = tryParse('structures', args.structureId);
+  const stone = id && game.world.structures.get(id);
+  if (!stone || !STRUCTURES[stone.type].holdsMarks) {
+    return fail(`There's no message stone at "${args.structureId}".`);
+  }
+  const text = cleanMark(args.text ?? '');
+  if (text.length < 3) return fail(`Say what to carve: a few words for whoever passes by.`);
+  const walk = walkWithinReach(game, now, player, stone, structureReach(stone), false);
+  if (typeof walk !== 'string') return walk;
+  if (player.task) cancelTask(game, player, `Stopped ${player.task.kind} to carve instead.`);
+  player.task = { kind: 'mark', structureId: stone.id, text, started: now, until: walk === 'here' ? now + MARK_MS : 0 };
+  return ok(walk === 'here' ? `Carving "${text}".` : `Walking to the message stone to carve.`);
+}
+
+export function completeMark(game: Game, now: number, player: Player, structureId: string, text: string): ActionResult {
+  const id = tryParse('structures', structureId);
+  const stone = id && game.world.structures.get(id);
+  if (!stone) return fail(`The message stone is gone.`);
+  stone.markCount = (stone.markCount ?? 0) + 1;
+  stone.lastMarkAt = now;
+  game.recordMark({ structureId: stone.id, playerId: player.id, text, time: now });
+  return ok(`Carved on the message stone: "${text}".`);
+}
+
+/** The nearest drying rack (or other food-only store) holding food, within `range`. */
+export function nearestFoodStore(game: Game, player: Player, range: number): Structure | undefined {
+  let best: Structure | undefined;
+  let bestDistance = Infinity;
+  for (const s of game.world.structures.values()) {
+    if (!STRUCTURES[s.type].foodOnly || !s.contents) continue;
+    if (!Object.entries(s.contents).some(([i, q]) => q > 0 && isItemId(i) && ITEMS[i].food)) continue;
+    const d = distance(player.position, s);
+    if (d <= range && d < bestDistance) {
+      best = s;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+/** Eats straight from a food store in reach: the most nourishing food it holds. */
+export function eatFromStore(game: Game, now: number, player: Player, store: Structure): ActionResult {
+  if (!inReach(player, store, structureReach(store))) return fail(`The food store is out of reach.`);
+  const food = Object.keys(store.contents ?? {})
+    .filter((i): i is ItemId => isItemId(i) && !!ITEMS[i].food && (store.contents![i] ?? 0) > 0)
+    .sort((a, b) => ITEMS[b].food!.energy - ITEMS[a].food!.energy)[0];
+  if (!food) return fail(`The food store is empty.`);
+  const wanted = Math.ceil(Math.max(0, player.hunger - SATED_HUNGER) / ITEMS[food].food!.hunger);
+  const quantity = Math.max(1, Math.min(3, wanted, store.contents![food] ?? 0));
+  removeItems(store.contents!, { [food]: quantity });
+  addItems(player.inventory, { [food]: quantity });
+  return consumeItem(game, now, player, { itemId: food, quantity });
+}
+
+// ---------------------------------------------------------------------------
 // Reflexes
 // ---------------------------------------------------------------------------
 
@@ -871,6 +1036,8 @@ export const STARVING_HUNGER = 80;
 export const STARVING_ENERGY = 15;
 // Eat until hunger is about this low.
 const SATED_HUNGER = 25;
+// How far a hungry person will walk to the band's food store before foraging instead.
+const FOOD_STORE_RANGE = 25;
 const FORAGE_BATCH = 5;
 
 export function bestCarriedFood(player: Player): ItemId | undefined {
@@ -926,6 +1093,19 @@ export function survivalReflex(game: Game, now: number, player: Player): boolean
   }
   if (player.hunger < FORAGE_HUNGER && player.energy > FORAGE_ENERGY) return false;
   if (inConversation(game, player)) return false;
+  // The band's shared food store comes first, if there's one nearby with food in it.
+  const store = nearestFoodStore(game, player, FOOD_STORE_RANGE);
+  if (store) {
+    if (inReach(player, store, structureReach(store))) {
+      const result = eatFromStore(game, now, player, store);
+      if (result.ok) {
+        game.logOutcome(player.id, { kind: 'observation', action: 'eat', text: `Ate from the drying rack. ${result.message}` });
+      }
+      return result.ok;
+    }
+    const walk = walkWithinReach(game, now, player, store, structureReach(store), false);
+    if (walk === 'walking') return true;
+  }
   const node = nearestFoodSource(game, player);
   if (!node) return false;
   const yields = RESOURCE_TYPES[node.type].yields;

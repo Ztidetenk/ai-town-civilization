@@ -39,8 +39,25 @@ import { tickCivilization } from './civTick';
 import { considerBirth } from './civFamily';
 import { passiveLearning } from './civActions';
 import type { Conversation } from './conversation';
-import { STRUCTURES } from '../../data/techTree';
+import { ERAS, ITEMS, RESOURCE_TYPES, STRUCTURES, TECHS } from '../../data/techTree';
+import {
+  Observation,
+  PERCEPTION_RADIUS,
+  observationFromEvent,
+  observationFromOutcome,
+} from '../agent/memoryStream';
+import { REACT_IMPORTANCE } from '../agent/planPrompts';
+import { distance } from '../util/geometry';
+import { areaOf } from './areas';
+import { dayLength } from '../../data/calendar';
+import { objectState } from './civActions';
+import type { Agent } from './agent';
+import type { Player } from './player';
 import { SCRATCHPAD_SIZE } from '../constants';
+
+const MAX_MEMORIES_PER_STEP = 40;
+// How close you must be to read a message stone.
+const READ_RADIUS = 3;
 
 const gameState = v.object({
   world: v.object(serializedWorld),
@@ -60,6 +77,39 @@ const gameStateDiff = v.object({
   civEvents: v.optional(v.array(v.object(civEventFields))),
   civHistory: v.optional(v.array(v.object(civHistoryFields))),
   scratchpad: v.optional(v.array(v.object(scratchpadEntryFields))),
+  // Messages carved on message stones, for the `stoneMarks` table.
+  marks: v.optional(
+    v.array(v.object({ structureId: v.string(), playerId: v.string(), text: v.string(), time: v.number() })),
+  ),
+  // What agents saw around them (upserted into `knownPlaces`), and stones they read.
+  sightings: v.optional(
+    v.array(
+      v.object({
+        playerId: v.string(),
+        objectId: v.string(),
+        label: v.string(),
+        area: v.string(),
+        x: v.number(),
+        y: v.number(),
+        state: v.string(),
+      }),
+    ),
+  ),
+  readings: v.optional(
+    v.array(v.object({ playerId: v.string(), structureId: v.string(), area: v.string(), since: v.number() })),
+  ),
+  // Observation memories for the memory stream (embedded later, off the engine).
+  memories: v.optional(
+    v.array(
+      v.object({
+        playerId: v.string(),
+        description: v.string(),
+        importance: v.number(),
+        source: v.union(v.literal('action'), v.literal('event')),
+        kind: v.string(),
+      }),
+    ),
+  ),
 });
 type GameStateDiff = Infer<typeof gameStateDiff>;
 
@@ -82,6 +132,18 @@ export class Game extends AbstractGame {
   pendingCivEvents: CivEvent[] = [];
   pendingCivHistory: CivHistoryEntry[] = [];
   pendingScratchpad: ScratchpadEntry[] = [];
+  pendingMemories: Observation[] = [];
+  pendingMarks: Array<{ structureId: string; playerId: string; text: string; time: number }> = [];
+  pendingSightings: Array<{
+    playerId: string;
+    objectId: string;
+    label: string;
+    area: string;
+    x: number;
+    y: number;
+    state: string;
+  }> = [];
+  pendingReadings: Array<{ playerId: string; structureId: string; area: string; since: number }> = [];
 
   numPathfinds: number;
 
@@ -183,8 +245,121 @@ export class Game extends AbstractGame {
     this.pendingOperations.push({ name, args });
   }
 
+  recordMark(mark: { structureId: string; playerId: string; text: string; time: number }) {
+    this.pendingMarks.push(mark);
+  }
+
+  /**
+   * An agent looks around: everything within PERCEPTION_RADIUS is recorded in its known
+   * places with its current state (the first look takes in the whole home range, since
+   * the band knows its land), and any message stone within reach with new marks is read.
+   */
+  perceive(agent: Agent, player: Player, now: number) {
+    const clock = this.world.civ.clock(now);
+    const interval = dayLength(clock) / 24;
+    if (agent.lastSightingAt !== undefined && now < agent.lastSightingAt + interval) return;
+    const firstLook = agent.lastSightingAt === undefined;
+    agent.lastSightingAt = now;
+    const { width, height } = this.worldMap;
+    const campfires = [...this.world.structures.values()].filter((s) => s.type === 'campfire');
+    const seen = (p: { x: number; y: number }) =>
+      firstLook || distance(p, player.position) <= PERCEPTION_RADIUS;
+    for (const node of this.world.resourceNodes.values()) {
+      if (!seen(node)) continue;
+      const def = RESOURCE_TYPES[node.type];
+      this.pendingSightings.push({
+        playerId: player.id,
+        objectId: node.id,
+        label: def.name,
+        area: areaOf(node, width, height, campfires),
+        x: node.x,
+        y: node.y,
+        state: `${node.available} ${ITEMS[def.yields].name.toLowerCase()} left`,
+      });
+    }
+    let read = false;
+    for (const s of this.world.structures.values()) {
+      if (!seen(s)) continue;
+      const area = areaOf(s, width, height, campfires);
+      this.pendingSightings.push({
+        playerId: player.id,
+        objectId: s.id,
+        label: STRUCTURES[s.type].name,
+        area,
+        x: s.x,
+        y: s.y,
+        state: objectState(this, now, s),
+      });
+      if (
+        STRUCTURES[s.type].holdsMarks &&
+        (s.lastMarkAt ?? 0) > (agent.readMarksAt ?? 0) &&
+        distance(s, player.position) <= READ_RADIUS
+      ) {
+        this.pendingReadings.push({ playerId: player.id, structureId: s.id, area, since: agent.readMarksAt ?? 0 });
+        read = true;
+      }
+    }
+    if (read) agent.readMarksAt = now;
+  }
+
   recordCivEvent(event: CivEvent) {
     this.pendingCivEvents.push(event);
+    this.observeEvent(event);
+  }
+
+  /**
+   * Everyone involved in an event, or close enough to see it, remembers it. News that
+   * concerns the whole band (a new era, a death, a birth) reaches everyone.
+   */
+  private observeEvent(event: CivEvent) {
+    const actor = event.playerId ? this.world.players.get(event.playerId as GameId<'players'>) : undefined;
+    const bandWide = ['era', 'died', 'born', 'broadcast'].includes(event.kind);
+    const name = (id: string | undefined) =>
+      (id && this.playerDescriptions.get(id as GameId<'players'>)?.name) || 'someone';
+    const thing = (id: string | undefined) => {
+      if (!id) return 'something';
+      const def =
+        (TECHS as Record<string, { name: string }>)[id] ??
+        (STRUCTURES as Record<string, { name: string }>)[id] ??
+        (ERAS as Record<string, { name: string }>)[id];
+      return def ? def.name : id;
+    };
+    for (const agent of this.world.agents.values()) {
+      const witness = this.world.players.get(agent.playerId);
+      if (!witness) continue;
+      const involved =
+        witness.id === event.playerId ||
+        witness.id === event.otherPlayerId ||
+        !!event.parentIds?.includes(witness.id);
+      const nearby = !!actor && distance(actor.position, witness.position) <= PERCEPTION_RADIUS;
+      if (!involved && !nearby && !bandWide) continue;
+      const observation = observationFromEvent(event, witness.id, name, thing);
+      if (observation) this.queueMemory(observation);
+    }
+  }
+
+  private queueMemory(observation: Observation) {
+    // Bound per-step writes; a step rarely produces more than a handful.
+    if (this.pendingMemories.length >= MAX_MEMORIES_PER_STEP) return;
+    this.pendingMemories.push({ ...observation, description: observation.description.slice(0, 300) });
+    this.addImportance(observation.playerId, observation.importance);
+    // Something important may change today's plan (Park et al.'s reaction step).
+    if (observation.importance >= REACT_IMPORTANCE) {
+      for (const agent of this.world.agents.values()) {
+        if (agent.playerId === observation.playerId && agent.planDay !== undefined) {
+          agent.reactPending = true;
+        }
+      }
+    }
+  }
+
+  /** Counts a new memory's importance towards the owner's next reflection. */
+  addImportance(playerId: string, importance: number) {
+    for (const agent of this.world.agents.values()) {
+      if (agent.playerId === playerId) {
+        agent.importanceSinceReflection = (agent.importanceSinceReflection ?? 0) + importance;
+      }
+    }
   }
 
   /** Game days elapsed since the founding (data/calendar.ts). */
@@ -210,6 +385,8 @@ export class Game extends AbstractGame {
       this.pendingScratchpad.splice(this.pendingScratchpad.indexOf(forPlayer[0]), 1);
     }
     this.pendingScratchpad.push({ playerId, ...entry, text: entry.text.slice(0, 300) });
+    const observation = observationFromOutcome({ playerId, ...entry });
+    if (observation) this.queueMemory(observation);
   }
 
   /** True if a movement-blocking structure occupies the tile containing (x, y). */
@@ -326,11 +503,19 @@ export class Game extends AbstractGame {
       civEvents: this.pendingCivEvents,
       civHistory: this.pendingCivHistory,
       scratchpad: this.pendingScratchpad,
+      memories: this.pendingMemories,
+      marks: this.pendingMarks,
+      sightings: this.pendingSightings,
+      readings: this.pendingReadings,
     };
     this.pendingOperations = [];
     this.pendingCivEvents = [];
     this.pendingCivHistory = [];
     this.pendingScratchpad = [];
+    this.pendingMemories = [];
+    this.pendingMarks = [];
+    this.pendingSightings = [];
+    this.pendingReadings = [];
     if (this.descriptionsModified) {
       result.playerDescriptions = serializeMap(this.playerDescriptions);
       result.agentDescriptions = serializeMap(this.agentDescriptions);
@@ -454,6 +639,54 @@ export class Game extends AbstractGame {
         .collect();
       for (const row of stale.slice(SCRATCHPAD_SIZE)) {
         await ctx.db.delete(row._id);
+      }
+    }
+    // Observation memories: stored now, embedded in batches by `memory.embedPendingMemories`.
+    const now = Date.now();
+    for (const m of diff.memories ?? []) {
+      await ctx.db.insert('memories', {
+        playerId: m.playerId,
+        description: m.description,
+        importance: m.importance,
+        lastAccess: now,
+        data: { type: 'observation', source: m.source, kind: m.kind },
+      });
+    }
+    // Carved messages, places seen, and stones read (each read mark becomes a memory).
+    for (const mark of diff.marks ?? []) {
+      await ctx.db.insert('stoneMarks', { worldId, ...mark });
+    }
+    for (const sighting of diff.sightings ?? []) {
+      const existing = await ctx.db
+        .query('knownPlaces')
+        .withIndex('player_object', (q) =>
+          q.eq('worldId', worldId).eq('playerId', sighting.playerId).eq('objectId', sighting.objectId),
+        )
+        .first();
+      if (existing) await ctx.db.patch(existing._id, { ...sighting, seenAt: now });
+      else await ctx.db.insert('knownPlaces', { worldId, ...sighting, seenAt: now });
+    }
+    for (const reading of diff.readings ?? []) {
+      const marks = await ctx.db
+        .query('stoneMarks')
+        .withIndex('structure', (q) =>
+          q.eq('worldId', worldId).eq('structureId', reading.structureId).gt('time', reading.since),
+        )
+        .order('desc')
+        .take(3);
+      for (const mark of marks) {
+        if (mark.playerId === reading.playerId) continue;
+        const author = await ctx.db
+          .query('playerDescriptions')
+          .withIndex('worldId', (q) => q.eq('worldId', worldId).eq('playerId', mark.playerId))
+          .first();
+        await ctx.db.insert('memories', {
+          playerId: reading.playerId,
+          description: `The message stone in ${reading.area} bears ${author?.name ?? 'someone'}'s mark: "${mark.text}"`,
+          importance: 6,
+          lastAccess: now,
+          data: { type: 'observation', source: 'event', kind: 'read' },
+        });
       }
     }
     // Start the desired agent operations.

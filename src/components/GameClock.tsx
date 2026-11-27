@@ -36,24 +36,24 @@ export function GameClock({
     <div className="flex items-center gap-3">
       <div className="text-right leading-tight" aria-label={`${formatDate(d)}, ${formatTime(d)}`}>
         <div className="flex items-baseline justify-end gap-1.5">
-          <span aria-hidden className="text-[15px]">
+          <span aria-hidden className="text-[20px]">
             {PHASE_ICON[d.phase]}
           </span>
-          <span className="font-display text-[20px] tabular-nums text-bone">{formatTime(d)}</span>
+          <span className="font-display text-[12px] tabular-nums text-bone">{formatTime(d)}</span>
         </div>
-        <div className="whitespace-nowrap text-[12px] text-ash">
+        <div className="whitespace-nowrap text-[18px] text-ash">
           Day {d.dayOfSeason} of {d.season} · Year {d.year}
         </div>
       </div>
       <div className="hidden xl:block h-8 w-px bg-char" />
       <div className="hidden xl:block leading-tight">
-        <div className="text-[12px] text-ash">Band</div>
-        <div className="text-[14px] font-bold text-bone tabular-nums">{population} people</div>
+        <div className="text-[18px] text-ash">Band</div>
+        <div className="text-[20px] font-bold text-bone tabular-nums">{population} people</div>
       </div>
       <label className="hidden md:flex flex-col leading-tight">
-        <span className="text-[12px] text-ash">A day lasts</span>
+        <span className="text-[18px] text-ash">A day lasts</span>
         <select
-          className="mt-0.5 rounded border-0 bg-bark py-0 pl-1.5 pr-7 text-[13px] font-bold text-bone ring-1 ring-char focus:ring-ember"
+          className="mt-0.5 rounded border-0 bg-bark py-0 pl-1.5 pr-7 text-[18px] font-bold text-bone ring-1 ring-char focus:ring-ember"
           value={minutes}
           onChange={(e) => void toastOnError(setDayLength({ minutes: Number(e.target.value) }))}
           aria-label="Real minutes per game day"

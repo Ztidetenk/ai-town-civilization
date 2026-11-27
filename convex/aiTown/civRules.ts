@@ -102,7 +102,7 @@ export function inventoryFitProblem(
   const capacity = carryCapacity(world, player);
   const weight = inventoryWeight(next);
   if (weight > capacity + 1e-9) {
-    return `Too heavy: that would be ${round1(weight)} of ${round1(capacity)} carry weight. Use, store or eat something first (or build a cart).`;
+    return `Too heavy: that would be ${round1(weight)} of ${round1(capacity)} carry weight. Drop, store or eat something you don't need first (or build a cart).`;
   }
   return null;
 }

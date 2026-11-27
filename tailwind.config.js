@@ -13,11 +13,13 @@ module.exports = {
       full: '0',
     },
     fontFamily: {
-      // Chunky pixel display face for the logo and titles; a readable pixel sans for text.
-      display: ['"Upheaval Pro"', '"Pixelify Sans"', 'monospace'],
-      body: ['"Pixelify Sans"', 'monospace'],
-      note: ['"Pixelify Sans"', 'monospace'],
-      mono: ['"VCR OSD Mono"', 'monospace'],
+      // 8-bit faces: a console-style display font for titles and numbers, and a
+      // terminal font that stays readable for longer text. Both only look crisp at the
+      // sizes used in the components (body 16-32px, display 10/12/16/24px).
+      display: ['"Press Start 2P"', 'monospace'],
+      body: ['VT323', 'monospace'],
+      note: ['VT323', 'monospace'],
+      mono: ['VT323', 'monospace'],
     },
     extend: {
       colors: {

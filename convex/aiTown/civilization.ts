@@ -54,6 +54,22 @@ export const playerTask = v.union(
     // Completion time; 0 while still walking over.
     until: v.number(),
   }),
+  // Resting on a sleeping mat. Whoever has this task occupies the mat.
+  v.object({
+    kind: v.literal('rest'),
+    structureId: v.string(),
+    started: v.number(),
+    until: v.number(),
+  }),
+  // Carving a short message on a message stone (the text is stored in `stoneMarks` on
+  // completion; it only sits here for the few seconds the carving takes).
+  v.object({
+    kind: v.literal('mark'),
+    structureId: v.string(),
+    text: v.string(),
+    started: v.number(),
+    until: v.number(),
+  }),
 );
 export type PlayerTask = Infer<typeof playerTask>;
 
@@ -182,6 +198,10 @@ export const serializedStructure = {
   // Markets: goods left for sale (held by the market until bought or withdrawn).
   offers: v.optional(v.array(marketOffer)),
   nextOfferId: v.optional(v.number()),
+  // Message stones: how many marks are carved, and when the latest was (texts live in the
+  // `stoneMarks` table).
+  markCount: v.optional(v.number()),
+  lastMarkAt: v.optional(v.number()),
 };
 export type SerializedStructure = ObjectType<typeof serializedStructure>;
 
@@ -197,6 +217,8 @@ export class Structure {
   stock?: number;
   offers?: MarketOffer[];
   nextOfferId?: number;
+  markCount?: number;
+  lastMarkAt?: number;
 
   constructor(serialized: SerializedStructure) {
     if (!isStructureTypeId(serialized.type)) {
@@ -213,6 +235,8 @@ export class Structure {
     this.stock = serialized.stock;
     this.offers = serialized.offers;
     this.nextOfferId = serialized.nextOfferId;
+    this.markCount = serialized.markCount;
+    this.lastMarkAt = serialized.lastMarkAt;
   }
 
   serialize(): SerializedStructure {
@@ -228,6 +252,8 @@ export class Structure {
       stock: this.stock === undefined ? undefined : Math.round(this.stock * 1000) / 1000,
       offers: this.offers,
       nextOfferId: this.nextOfferId,
+      markCount: this.markCount,
+      lastMarkAt: this.lastMarkAt,
     };
   }
 }

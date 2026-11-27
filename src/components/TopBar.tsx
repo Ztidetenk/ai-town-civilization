@@ -40,7 +40,7 @@ export default function TopBar({
       <div className="flex items-center gap-2.5 animate-rise">
         <FlameMark className="h-10 w-10 animate-flicker" />
         <div className="leading-none">
-          <div className="wordmark text-[28px]">AI Town</div>
+          <div className="wordmark text-[24px]">AI Town</div>
           <div className="eyebrow mt-1 text-ember-soft">Civilization</div>
         </div>
       </div>
@@ -106,8 +106,8 @@ function EraTrack({
     >
       <div className="flex items-baseline gap-2">
         <span className="eyebrow shrink-0 whitespace-nowrap text-ember">Era {NUMERALS[current]}</span>
-        <span className="truncate font-display text-[15px] text-bone">{ERAS[era].name}</span>
-        <span className="ml-auto shrink-0 text-[12px] text-ash tabular-nums">
+        <span className="truncate font-display text-[10px] text-bone">{ERAS[era].name}</span>
+        <span className="ml-auto shrink-0 text-[18px] text-ash tabular-nums">
           {discovered}/{TECH_IDS.length} ideas
         </span>
       </div>
@@ -124,7 +124,7 @@ function EraTrack({
             />
             <div
               className={clsx(
-                'mt-1 hidden truncate text-[10px] uppercase tracking-wider xl:block',
+                'mt-1 hidden truncate text-[16px] uppercase tracking-wider xl:block',
                 i === current ? 'text-ember-soft' : i < current ? 'text-ash' : 'text-char group-hover:text-ash/60',
               )}
             >

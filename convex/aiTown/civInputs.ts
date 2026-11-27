@@ -9,6 +9,7 @@ import {
   collaborate,
   buyOffer,
   consumeItem,
+  dropItems,
   giveItems,
   sellItems,
   learnTech,
@@ -16,6 +17,8 @@ import {
   startBuild,
   startCraft,
   startGather,
+  startMark,
+  startRest,
   teach,
   tendFire,
   transferItems,
@@ -85,6 +88,9 @@ export const civAction = v.union(
   }),
   v.object({ kind: v.literal('move'), x: v.number(), y: v.number() }),
   v.object({ kind: v.literal('wait') }),
+  v.object({ kind: v.literal('rest'), structureId: v.string() }),
+  v.object({ kind: v.literal('drop'), itemId: v.string(), quantity: v.number() }),
+  v.object({ kind: v.literal('mark'), structureId: v.string(), text: v.string() }),
 );
 export type CivAction = Infer<typeof civAction>;
 
@@ -125,6 +131,12 @@ export function dispatchCivAction(
       return moveAction(game, now, player, action);
     case 'wait':
       return ok('Waited.');
+    case 'rest':
+      return startRest(game, now, player, action);
+    case 'drop':
+      return dropItems(game, now, player, action);
+    case 'mark':
+      return startMark(game, now, player, action);
   }
 }
 
@@ -247,6 +259,9 @@ export const civInputs = {
   }),
   buyOffer: playerAction('buy', { structureId: v.string(), offerId: v.number() }),
   tendFire: playerAction('tendFire', { structureId: v.string() }),
+  rest: playerAction('rest', { structureId: v.string() }),
+  dropItems: playerAction('drop', { itemId: v.string(), quantity: v.number() }),
+  carveMark: playerAction('mark', { structureId: v.string(), text: v.string() }),
   transferItems: playerAction('store', {
     structureId: v.string(),
     direction: v.union(v.literal('deposit'), v.literal('withdraw')),

@@ -24,10 +24,10 @@ export default function ChronicleTicker({ worldId, game }: { worldId: Id<'worlds
           (fresh ? 'opacity-100' : 'opacity-70')
         }
       >
-        <span aria-hidden className="text-[16px]">
+        <span aria-hidden className="text-[22px]">
           {icon}
         </span>
-        <span className="truncate text-[15.5px] text-bone">{text}</span>
+        <span className="truncate text-[20px] text-bone">{text}</span>
       </div>
     </div>
   );

@@ -26,7 +26,7 @@ const PAD = 4;
 export default function HistoryChart({ rows }: { rows: Row[] }) {
   const [showTable, setShowTable] = useState(false);
   if (rows.length === 0) {
-    return <p className="text-[14px] text-sepia">The first day's record will appear shortly.</p>;
+    return <p className="text-[20px] text-sepia">The first day's record will appear shortly.</p>;
   }
   return (
     <div>
@@ -36,7 +36,7 @@ export default function HistoryChart({ rows }: { rows: Row[] }) {
         ))}
       </div>
       <button
-        className="mt-2 text-[12px] underline decoration-rule underline-offset-2 text-sepia hover:text-ink"
+        className="mt-2 text-[18px] underline decoration-rule underline-offset-2 text-sepia hover:text-ink"
         onClick={() => setShowTable((s) => !s)}
         aria-expanded={showTable}
       >
@@ -44,7 +44,7 @@ export default function HistoryChart({ rows }: { rows: Row[] }) {
       </button>
       {showTable && (
         <div className="mt-1 max-h-48 overflow-y-auto">
-          <table className="w-full text-[12px] tabular-nums text-ink">
+          <table className="w-full text-[18px] tabular-nums text-ink">
             <thead className="text-sepia">
               <tr>
                 <th className="text-left font-normal">Day</th>
@@ -96,11 +96,11 @@ function Tile({ rows, measure }: { rows: Row[]; measure: (typeof MEASURES)[numbe
 
   return (
     <figure className="card">
-      <figcaption className="text-[12px] text-sepia">{measure.title}</figcaption>
+      <figcaption className="text-[18px] text-sepia">{measure.title}</figcaption>
       <div className="flex items-baseline gap-2">
-        <span className="font-display text-[24px] leading-none text-ink tabular-nums">{last}</span>
+        <span className="font-display text-[16px] leading-none text-ink tabular-nums">{last}</span>
         {values.length > 1 && (
-          <span className="text-[12px] text-sepia tabular-nums">
+          <span className="text-[18px] text-sepia tabular-nums">
             {delta > 0 ? `▲ ${delta}` : delta < 0 ? `▼ ${-delta}` : '–'} since yesterday
           </span>
         )}
@@ -153,7 +153,7 @@ function Tile({ rows, measure }: { rows: Row[]; measure: (typeof MEASURES)[numbe
         </svg>
         {hover !== undefined && (
           <div
-            className="pointer-events-none absolute -top-7 z-10 rounded bg-ink px-1.5 py-0.5 text-[12px] text-parchment whitespace-nowrap tabular-nums shadow"
+            className="pointer-events-none absolute -top-7 z-10 rounded bg-ink px-1.5 py-0.5 text-[18px] text-parchment whitespace-nowrap tabular-nums shadow"
             style={{ left: `${(x(shown) / W) * 100}%`, transform: 'translateX(-50%)' }}
             role="tooltip"
           >

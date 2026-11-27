@@ -35,12 +35,12 @@ export default function Roster({
   return (
     <div>
       <div className="flex items-baseline justify-between">
-        <h2 className="page-title text-[22px]">The band</h2>
-        <span className="text-[13px] text-sepia tabular-nums">
+        <h2 className="page-title text-[16px]">The band</h2>
+        <span className="text-[18px] text-sepia tabular-nums">
           {people.length} of {MAX_POPULATION}
         </span>
       </div>
-      <p className="text-[13px] text-sepia">Choose someone to read their page, or click them on the map.</p>
+      <p className="text-[18px] text-sepia">Choose someone to read their page, or click them on the map.</p>
       <ul className="mt-3 space-y-2">
         {people.map((p, i) => {
           const desc = game.playerDescriptions.get(p.id);
@@ -68,18 +68,18 @@ export default function Roster({
                 <Avatar character={desc?.character} size={40} ring={isYou} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
-                    <span className="truncate font-display text-[16px] text-ink">{desc?.name ?? p.id}</span>
+                    <span className="truncate font-display text-[12px] text-ink">{desc?.name ?? p.id}</span>
                     {isYou && <span className="chip bg-ember/20 text-ember-deep">you</span>}
                     {stage && stage !== 'adult' && (
                       <span className="chip bg-ink/10 text-sepia">
                         {stage === 'child' ? 'child' : 'elder'}
                       </span>
                     )}
-                    <span className="ml-auto shrink-0 text-[12px] text-sepia tabular-nums">
+                    <span className="ml-auto shrink-0 text-[18px] text-sepia tabular-nums">
                       {age !== undefined ? `${age}d` : ''}
                     </span>
                   </span>
-                  <span className="block truncate text-[13px] text-sepia">{status}</span>
+                  <span className="block truncate text-[18px] text-sepia">{status}</span>
                   <span className="mt-1 flex items-center gap-2">
                     <span className="meter max-w-[90px]" title={`Energy ${Math.round(p.energy)}/100`}>
                       <span className="bg-moss" style={{ width: `${p.energy}%` }} />
@@ -87,7 +87,7 @@ export default function Roster({
                     <span className="meter max-w-[90px]" title={`Hunger ${Math.round(p.hunger)}/100`}>
                       <span className={p.hunger >= 70 ? 'bg-rust' : 'bg-ochre'} style={{ width: `${p.hunger}%` }} />
                     </span>
-                    <span className="ml-auto flex shrink-0 gap-2 text-[12px] text-sepia tabular-nums">
+                    <span className="ml-auto flex shrink-0 gap-2 text-[18px] text-sepia tabular-nums">
                       <span title="Ideas understood">💡{knownTechs(game.world, p).size}</span>
                       <span title="Shells">🐚{p.inventory.shells ?? 0}</span>
                     </span>
@@ -98,7 +98,7 @@ export default function Roster({
           );
         })}
       </ul>
-      <div className="mt-3 flex gap-4 text-[11.5px] text-sepia">
+      <div className="mt-3 flex gap-4 text-[16px] text-sepia">
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-1.5 w-5 rounded-full bg-moss" /> energy
         </span>

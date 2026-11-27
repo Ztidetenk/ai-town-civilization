@@ -1,5 +1,5 @@
 import * as gentle from '../../data/gentle';
-import { GAME_DAY_MS } from '../../data/calendar';
+import { GAME_DAY_MS, gameDate } from '../../data/calendar';
 import { RESOURCE_TYPES, RESOURCE_TYPE_IDS, goodsValue, itemValue } from '../../data/techTree';
 import { ELDER_AGE_DAYS, MAX_POPULATION, RESEARCH_COOLDOWN_MS } from '../constants';
 import {
@@ -7,6 +7,7 @@ import {
   buildCognitionMessages,
   extractResearchTag,
   parseDecision,
+  roomMakingDrop,
 } from '../agent/cognition';
 import { Agent } from './agent';
 import { ageOf, birthProblem, considerBirth, lifeStage, lifespanDays, tickLife } from './civFamily';
@@ -616,5 +617,94 @@ describe('following through and staying fed', () => {
     const fail = { kind: 'failure', action: 'craft', text: "You don't know how to twist rope yet." };
     const ctx = contextFor(game, ada.id, T0, { scratchpad: [fail, fail] });
     expect(ctx.repeatedFailures).toEqual(["craft: You don't know how to twist rope yet."]);
+  });
+});
+
+describe('daily plans in decisions', () => {
+  test("today's plan shows in the context and its current block becomes the hint", () => {
+    const { game, ada, fire } = familyScene();
+    game.world.conversations.clear();
+    game.world.structures.delete(fire.id); // no family nudge
+    ada.knownTech = new Set(['observation', 'foraging', 'stone_knapping']);
+    ada.inventory = {};
+    ada.hunger = 10;
+    const day = gameDate(game.world.civ.clock(T0), T0).day;
+    const hour = gameDate(game.world.civ.clock(T0), T0).hour;
+    const dayPlan = { day, summary: 'Tools day', blocks: [{ from: hour, to: hour + 3, activity: 'gather 3 flint for knives' }] };
+    const ctx = contextFor(game, ada.id, T0, { dayPlan });
+    expect(ctx.dayPlan?.current?.activity).toBe('gather 3 flint for knives');
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather', quantity: 3 });
+    expect(ctx.suggestion?.why).toMatch(/your plan for/);
+    // Yesterday's plan is ignored.
+    expect(contextFor(game, ada.id, T0, { dayPlan: { ...dayPlan, day: day - 1 } }).dayPlan).toBeUndefined();
+  });
+
+  test('a plan block about teaching someone by name means talking to them', () => {
+    const { game, ada, bo, fire } = familyScene();
+    game.world.conversations.clear();
+    game.world.structures.delete(fire.id);
+    // Without Fire Making there's no fire to build first.
+    ada.knownTech = new Set(['observation', 'foraging']);
+    bo.knownTech = new Set(['observation', 'foraging']);
+    ada.hunger = 42;
+    const { day, hour } = gameDate(game.world.civ.clock(T0), T0);
+    const dayPlan = { day, summary: 'Teach', blocks: [{ from: hour, to: hour + 2, activity: 'teach Bo what I know' }] };
+    expect(contextFor(game, ada.id, T0, { dayPlan }).suggestion?.action).toEqual({ kind: 'talk', playerId: bo.id });
+  });
+});
+
+describe('what agents know of places', () => {
+  test('things in sight show their state; out of sight only if remembered, as last seen', () => {
+    const { game, ada } = familyScene();
+    const nodes = [...game.world.resourceNodes.values()];
+    const far = nodes.filter((n) => Math.hypot(n.x - ada.position.x, n.y - ada.position.y) > 12);
+    const remembered = far[0];
+    const ctxAll = contextFor(game, ada.id, T0);
+    const ctx = contextFor(game, ada.id, T0, {
+      knownPlaces: [{ objectId: remembered.id, state: '3 wild berries left', seenAt: T0 - 60_000 }],
+    });
+    // Without known places the agent sees everything (backwards compatible).
+    expect(ctxAll.entities.length).toBeGreaterThan(0);
+    const listed = new Set(ctx.entities.map((e) => e.id));
+    for (const n of far) if (n.id !== remembered.id) expect(listed.has(n.id)).toBe(false);
+    const rem = ctx.entities.find((e) => e.id === remembered.id);
+    if (rem) expect(rem.note).toMatch(/^as last seen 3h ago: 3 wild berries left/);
+    expect(ctx.entities.every((e) => typeof e.area === 'string')).toBe(true);
+  });
+});
+
+describe('a full pack', () => {
+  test('with no room to carry more, the hint is to set down what is not needed, not to gather', () => {
+    const { game, ada, bo, fire } = familyScene();
+    game.world.conversations.clear();
+    game.world.structures.delete(fire.id);
+    ada.knownTech = new Set(['observation', 'foraging', 'stone_knapping']);
+    bo.knownTech = new Set(ada.knownTech); // nothing to teach either way
+    ada.hunger = 10;
+    ada.lastResearchAt = T0; // just researched, so the next step is fetching materials
+    // Cordage needs fiber; the pack is full of stone and wood that nothing needs.
+    ada.inventory = { stone: 6, wood: 9, berries: 1 };
+    const ctx = contextFor(game, ada.id, T0, {});
+    const action = ctx.suggestion?.action as any;
+    if (ctx.suggestion?.action.kind === 'gather') throw new Error('should not suggest gathering');
+    expect(action).toMatchObject({ kind: 'drop' });
+    expect(['stone', 'wood']).toContain(action.itemId);
+    expect(ctx.suggestion?.why).toMatch(/can't carry any more/);
+  });
+
+  test("a gather the model picks anyway becomes a drop before it can fail", () => {
+    const { game, ada } = familyScene();
+    ada.inventory = { stone: 6, wood: 9, berries: 1 };
+    const node = [...game.world.resourceNodes.values()].find((n) => RESOURCE_TYPES[n.type].yields === 'wood')!;
+    const ctx = contextFor(game, ada.id, T0, {});
+    const raw = { world: game.world.serialize(), playerId: ada.id };
+    expect(roomMakingDrop(raw, ctx, { kind: 'gather', targetId: node.id, quantity: 5 })?.action).toMatchObject({
+      kind: 'drop',
+    });
+    // With room to spare, the gather goes ahead unchanged.
+    ada.inventory = { berries: 1 };
+    const light = { world: game.world.serialize(), playerId: ada.id };
+    expect(roomMakingDrop(light, ctx, { kind: 'gather', targetId: node.id, quantity: 5 })).toBeUndefined();
+    expect(roomMakingDrop(light, ctx, { kind: 'wait' })).toBeUndefined();
   });
 });

@@ -56,9 +56,9 @@ export default function Codex({ game, onClose }: { game: ServerGame; onClose: ()
       <div className="flex items-center gap-4 border-b border-rule/70 px-5 py-3">
         <div>
           <div className="eyebrow text-sepia">The Codex</div>
-          <h2 className="page-title text-[26px] leading-tight">Every idea, and who holds it</h2>
+          <h2 className="page-title text-[16px] leading-tight">Every idea, and who holds it</h2>
         </div>
-        <div className="ml-auto hidden xl:flex gap-3 whitespace-nowrap text-[12px] text-sepia">
+        <div className="ml-auto hidden xl:flex gap-3 whitespace-nowrap text-[18px] text-sepia">
           {(Object.keys(STATUS_LABEL) as TechStatus['kind'][]).map((k) => (
             <span key={k} className="flex items-center gap-1.5">
               <span className={clsx('inline-block h-3 w-3 rounded-sm ring-1', STATUS_STYLE[k])} />
@@ -85,7 +85,7 @@ export default function Codex({ game, onClose }: { game: ServerGame; onClose: ()
                   <div className={clsx('eyebrow', i === current ? 'text-ember-deep' : 'text-sepia')}>
                     Era {NUMERALS[i]}
                   </div>
-                  <div className="font-display text-[14px] leading-tight text-ink">{ERAS[era].name}</div>
+                  <div className="font-display text-[10px] leading-tight text-ink">{ERAS[era].name}</div>
                 </header>
                 {TECH_IDS.filter((t) => TECHS[t].era === era).map((t, j) => (
                   <TechCard
@@ -106,11 +106,11 @@ export default function Codex({ game, onClose }: { game: ServerGame; onClose: ()
             <TechDetail techId={selected} status={statuses.get(selected)!} statuses={statuses} onSelect={setSelected} />
           ) : (
             <div className="text-sepia">
-              <p className="font-note text-[17px] leading-snug text-ink/80">
+              <p className="font-note text-[22px] leading-snug text-ink/80">
                 “{ERAS[game.world.civ.era].description}”
               </p>
               <hr className="rule" />
-              <p className="text-[14px]">
+              <p className="text-[20px]">
                 Choose an idea to see what it needs, what it opens up, and the reasoning that leads to it.
               </p>
             </div>
@@ -151,9 +151,9 @@ function TechCard({
       )}
       aria-pressed={selected}
     >
-      <span className="block font-display text-[13.5px] leading-tight">{tech.name}</span>
+      <span className="block font-display text-[10px] leading-tight">{tech.name}</span>
       {status.kind === 'discovered' && (
-        <span className="mt-0.5 block text-[11.5px] opacity-80">
+        <span className="mt-0.5 block text-[16px] opacity-80">
           {status.by} · {status.holders} {status.holders === 1 ? 'knows' : 'know'}
         </span>
       )}
@@ -162,7 +162,7 @@ function TechCard({
           <span className="meter block">
             <span className="bg-ember" style={{ width: `${Math.round((status.progress / status.required) * 100)}%` }} />
           </span>
-          <span className="mt-0.5 block text-[11.5px] text-sepia">{status.who.slice(0, 2).join(', ')}</span>
+          <span className="mt-0.5 block text-[16px] text-sepia">{status.who.slice(0, 2).join(', ')}</span>
         </span>
       )}
     </button>
@@ -203,23 +203,23 @@ function TechDetail({
       <div className="eyebrow text-sepia">
         {ERAS[tech.era].name} · {STATUS_LABEL[status.kind]}
       </div>
-      <h3 className="page-title mt-1 text-[24px] leading-tight">{tech.name}</h3>
-      <p className="mt-2 text-[15px] leading-snug text-ink">{tech.description}</p>
-      <blockquote className="mt-3 border-l-2 border-ember pl-3 text-[16px] leading-snug text-ink/[0.85]">
+      <h3 className="page-title mt-1 text-[16px] leading-tight">{tech.name}</h3>
+      <p className="mt-2 text-[20px] leading-snug text-ink">{tech.description}</p>
+      <blockquote className="mt-3 border-l-2 border-ember pl-3 text-[22px] leading-snug text-ink/[0.85]">
         {tech.insight}
       </blockquote>
       {status.kind === 'researching' && (
-        <p className="mt-3 text-[13px] text-sepia">
+        <p className="mt-3 text-[18px] text-sepia">
           {Math.round(status.progress)}/{status.required} understood by {status.who.join(', ')}
         </p>
       )}
       {status.kind === 'discovered' && (
-        <p className="mt-3 text-[13px] text-sepia">
+        <p className="mt-3 text-[18px] text-sepia">
           First worked out by {status.by}; {status.holders} {status.holders === 1 ? 'person knows' : 'people know'} it now.
         </p>
       )}
       <hr className="rule" />
-      <dl className="space-y-3 text-[14px]">
+      <dl className="space-y-3 text-[20px]">
         <div>
           <dt className="eyebrow text-sepia">Builds on</dt>
           <dd className="mt-1 flex flex-wrap gap-1">

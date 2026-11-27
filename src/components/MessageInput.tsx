@@ -75,10 +75,10 @@ export function MessageInput({
   };
   return (
     <div className="flex flex-col items-end">
-      <span className="px-1 font-display text-[13.5px] text-ink">{humanName}</span>
+      <span className="px-1 font-display text-[10px] text-ink">{humanName}</span>
       <p
         className={clsx(
-          'mt-0.5 min-h-[40px] w-full rounded-lg rounded-tr-sm bg-parchment px-3 py-2 text-[14.5px] text-ink ring-1 ring-ember/60',
+          'mt-0.5 min-h-[40px] w-full rounded-lg rounded-tr-sm bg-parchment px-3 py-2 text-[20px] text-ink ring-1 ring-ember/60',
           'empty:before:text-sepia/70 empty:before:content-[attr(data-placeholder)] focus:ring-2 focus:ring-ember',
         )}
         ref={inputRef}

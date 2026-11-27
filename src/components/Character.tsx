@@ -14,6 +14,7 @@ export const Character = ({
   isSpeaking = false,
   emoji = '',
   badge,
+  thought,
   isViewer = false,
   speed = 0.1,
   onClick,
@@ -34,6 +35,8 @@ export const Character = ({
   emoji?: string;
   // Small icon for the current task or best tool carried (civilization layer).
   badge?: string;
+  // A fresh thought, shown in a pixel bubble above the head.
+  thought?: string;
   // Highlights the player.
   isViewer?: boolean;
   // The speed of the animation. Can be tuned depending on the side and speed of the NPC.
@@ -110,9 +113,51 @@ export const Character = ({
       {emoji && (
         <Text x={0} y={-24} scale={{ x: -0.8, y: 0.8 }} text={emoji} anchor={{ x: 0.5, y: 0.5 }} />
       )}
+      {thought && <ThoughtBubble text={thought} />}
     </Container>
   );
 };
+
+const BUBBLE_STYLE = new PIXI.TextStyle({
+  fontFamily: 'VT323, monospace',
+  fontSize: 16,
+  fill: '#2b1a10',
+  wordWrap: true,
+  wordWrapWidth: 150,
+  lineHeight: 14,
+});
+
+/** A small parchment bubble with a hard pixel border and a tail, like the journal pages. */
+function ThoughtBubble({ text }: { text: string }) {
+  const short = text.length > 70 ? `${text.slice(0, 68)}…` : text;
+  const metrics = PIXI.TextMetrics.measureText(short, BUBBLE_STYLE);
+  const w = Math.ceil(metrics.width) + 10;
+  const h = Math.ceil(metrics.height) + 6;
+  const top = -34 - h;
+  const draw = useCallback(
+    (g: PIXI.Graphics) => {
+      g.clear();
+      // Border, fill, then a stepped tail pointing at the head.
+      g.beginFill(0x2b1a10);
+      g.drawRect(-w / 2 - 2, top - 2, w + 4, h + 4);
+      g.endFill();
+      g.beginFill(0xf4e4bc);
+      g.drawRect(-w / 2, top, w, h);
+      g.endFill();
+      g.beginFill(0x2b1a10);
+      g.drawRect(-4, top + h + 2, 8, 2);
+      g.drawRect(-2, top + h + 4, 4, 2);
+      g.endFill();
+    },
+    [w, h, top],
+  );
+  return (
+    <Container>
+      <Graphics draw={draw} />
+      <Text text={short} style={BUBBLE_STYLE} x={-w / 2 + 5} y={top + 3} />
+    </Container>
+  );
+}
 
 function ViewerIndicator() {
   const draw = useCallback((g: PIXI.Graphics) => {

@@ -105,7 +105,7 @@ export default function PlayerDetails({
     <article className="animate-rise">
       <button
         type="button"
-        className="mb-3 -ml-1 inline-flex items-center gap-1 text-[13px] text-sepia hover:text-ink"
+        className="mb-3 -ml-1 inline-flex items-center gap-1 text-[18px] text-sepia hover:text-ink"
         onClick={() => setSelectedElement(undefined)}
       >
         <BackIcon className="h-4 w-4" /> The band
@@ -114,8 +114,8 @@ export default function PlayerDetails({
       <header className="flex items-center gap-3">
         <Avatar character={playerDescription?.character} size={56} ring={!!isMe} />
         <div className="min-w-0">
-          <h2 className="page-title truncate text-[28px] leading-tight">{playerDescription?.name}</h2>
-          <p className="text-[13px] text-sepia">
+          <h2 className="page-title truncate text-[24px] leading-tight">{playerDescription?.name}</h2>
+          <p className="text-[18px] text-sepia">
             {isMe ? 'This is you' : playerConversation ? `Talking with ${partnerName ?? 'someone'}` : 'Going about the day'}
           </p>
         </div>
@@ -149,7 +149,7 @@ export default function PlayerDetails({
       )}
 
       {!isMe && playerDescription?.description && (
-        <p className="mt-4 text-[16px] leading-snug text-ink/[0.85]">{playerDescription.description}</p>
+        <p className="mt-4 text-[22px] leading-snug text-ink/[0.85]">{playerDescription.description}</p>
       )}
 
       {humanPlayer && (isMe || inConversationWithMe) && (

@@ -29,21 +29,21 @@ function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
         <FlameMark className="h-10 w-10 shrink-0" />
         <div>
           <div className="eyebrow text-sepia">How to watch and play</div>
-          <h1 className="page-title text-[30px] leading-tight">AI Town</h1>
+          <h1 className="page-title text-[24px] leading-tight">AI Town</h1>
         </div>
         <button className="btn-page ml-auto" onClick={onClose} aria-label="Close">
           <CloseIcon className="h-4 w-4" />
         </button>
       </div>
-      <p className="mt-4 text-[17px] leading-snug text-ink/[0.85]">
+      <p className="mt-4 text-[22px] leading-snug text-ink/[0.85]">
         A small band of early humans starts with nothing. They gather, reason about cause and
         effect, invent, build, trade, teach one another, raise children and grow old, working
         their way from foraging to metallurgy.
       </p>
       <hr className="rule" />
-      <div className="space-y-4 text-[15px] leading-relaxed text-ink">
+      <div className="space-y-4 text-[20px] leading-relaxed text-ink">
         <section>
-          <h2 className="page-title text-[19px]">Watching</h2>
+          <h2 className="page-title text-[12px]">Watching</h2>
           <p>
             Drag the map to look around and scroll to zoom. Click anyone, on the map or in{' '}
             <b>The band</b>, to read their page: how they're faring, what they carry, what they
@@ -52,14 +52,14 @@ function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
           </p>
         </section>
         <section>
-          <h2 className="page-title text-[19px]">Time</h2>
+          <h2 className="page-title text-[12px]">Time</h2>
           <p>
             The clock in the top bar runs the band's calendar: seasons matter (little regrows in
             winter), and night falls over the map. Change how long a day lasts to speed things up.
           </p>
         </section>
         <section>
-          <h2 className="page-title text-[19px]">Joining in</h2>
+          <h2 className="page-title text-[12px]">Joining in</h2>
           <p>
             Press <b>Join</b> and you appear on the map. Click the ground to walk. Your page shows{' '}
             <b>What will you do?</b>: gather, research, craft, build and eat like everyone else.
@@ -69,14 +69,14 @@ function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
           </p>
         </section>
         <section>
-          <h2 className="page-title text-[19px]">The band</h2>
+          <h2 className="page-title text-[12px]">The band</h2>
           <p>
             Well-fed adults who spend time together near a burning fire may have children, up to{' '}
             {MAX_POPULATION} people. Ideas pass on through teaching and long conversations; what
             nobody was taught dies with its inventor.
           </p>
         </section>
-        <p className="text-[13px] text-sepia">Press M to play or mute the music.</p>
+        <p className="text-[18px] text-sepia">Press M to play or mute the music.</p>
       </div>
     </ReactModal>
   );

@@ -24,7 +24,7 @@ import {
   missingPrerequisites,
   ItemId,
 } from '../../data/techTree';
-import { elapsedDays, formatDate, formatTime, gameDate } from '../../data/calendar';
+import { dayLength, elapsedDays, formatDate, formatTime, gameDate } from '../../data/calendar';
 import {
   ADULT_AGE_DAYS,
   BIRTH_MAX_HUNGER,
@@ -41,12 +41,15 @@ import {
 import { distance } from '../util/geometry';
 import type { LLMMessage } from '../util/llm';
 import { placementProblem, PlacementView } from '../aiTown/civActions';
-import { carryCapacity, describeItems, knownTechs } from '../aiTown/civRules';
+import { carryCapacity, describeItems, inventoryFitProblem, knownTechs } from '../aiTown/civRules';
 import type { CivAction } from '../aiTown/civInputs';
 import { Player } from '../aiTown/player';
 import { SerializedWorld, World } from '../aiTown/world';
 import { WorldMap } from '../aiTown/worldMap';
 import { GameId } from '../aiTown/ids';
+import { PlanBlock, currentBlock } from './planPrompts';
+import { PERCEPTION_RADIUS } from './memoryStream';
+import { areaOf } from '../aiTown/areas';
 
 // The agent's "genius" decision step, as pure functions so it can be unit tested:
 //   buildCognitionContext: world snapshot -> compact facts about this agent's situation
@@ -72,6 +75,13 @@ export type CognitionRaw = {
   lastHypothesis?: string;
   /** What this agent agreed to do in its latest conversation, if still pending. */
   agreedPlan?: { text: string; with: string[] };
+  /** The agent's latest daily plan (used only if it's for today). */
+  dayPlan?: { day: number; summary: string; blocks: PlanBlock[] };
+  /**
+   * The places this agent has seen and what they looked like then. When given, objects
+   * out of sight are listed from memory (possibly stale) and unseen ones aren't listed.
+   */
+  knownPlaces?: Array<{ objectId: string; state: string; seenAt: number }>;
 };
 
 type FrontierTech = {
@@ -83,7 +93,15 @@ type FrontierTech = {
   missing: string;
 };
 
-type Entity = { id: string; label: string; x: number; y: number; distance: number; note: string };
+type Entity = {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  distance: number;
+  note: string;
+  area?: string;
+};
 
 export type CognitionContext = {
   name: string;
@@ -91,6 +109,9 @@ export type CognitionContext = {
   plan: string;
   /** e.g. "Day 3 of Spring, Year 1, 14:20 (day)" */
   date: string;
+  /** 1-based game day and the hour of day, for planning. */
+  day: number;
+  hour: number;
   shells: number;
   /** Value of everything else carried, in shells. */
   goodsWorth: number;
@@ -117,10 +138,14 @@ export type CognitionContext = {
   /** A computed hint at a sensible next action; the model may choose otherwise. */
   suggestion?: { action: CivAction; why: string };
   buildable: Array<{ type: string; name: string; site?: { x: number; y: number } }>;
+  /** A message stone in sight that this agent can carve on. */
+  canMark?: string;
   bottlenecks: string[];
   scratchpad: Array<{ kind: string; action: string; text: string }>;
   lastHypothesis?: string;
   agreedPlan?: { text: string; withNames: string };
+  /** Today's plan, with the block for the current hour. */
+  dayPlan?: { summary: string; blocks: PlanBlock[]; current?: PlanBlock };
   /** Failures seen more than once recently: don't try these again. */
   repeatedFailures: string[];
   /** IDs the model may reference, for the parser's sanity checks. */
@@ -185,20 +210,38 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     ids.add(goalId);
   }
 
-  // --- Nearby entities: one (nearest) per kind, kinds yielding needed items first.
+  // --- Nearby entities: one (nearest) per kind, kinds yielding needed items first. What's
+  // in sight shows as it is now; what's out of sight shows as it was when last seen (the
+  // paper's per-agent environment knowledge), and places never seen aren't listed.
   const needed = neededItems(goalId, frontier, player);
   const candidates: Array<Entity & { kind: string; priority: number }> = [];
+  const remembered = raw.knownPlaces && new Map(raw.knownPlaces.map((k) => [k.objectId, k]));
+  const campfires = [...world.structures.values()].filter((s) => s.type === 'campfire');
+  const hourMs = dayLength(world.civ.clock(now)) / 24;
+  const sighting = (id: string, p: { x: number; y: number }) => {
+    if (!remembered || distance(player.position, p) <= PERCEPTION_RADIUS) return { visible: true as const };
+    const k = remembered.get(id);
+    if (!k) return undefined;
+    const hours = Math.max(0, Math.round((now - k.seenAt) / hourMs));
+    return { visible: false as const, note: `as last seen ${hours === 0 ? 'just now' : `${hours}h ago`}: ${k.state}` };
+  };
+  const areaFor = (p: { x: number; y: number }) => areaOf(p, raw.map.width, raw.map.height, campfires);
   for (const node of world.resourceNodes.values()) {
     const def = RESOURCE_TYPES[node.type];
     const workable = canGatherResource(node.type, known);
+    const seen = sighting(node.id, node);
+    if (!seen) continue;
     candidates.push({
       id: node.id,
       kind: node.type,
       label: def.name,
       x: node.x,
       y: node.y,
+      area: areaFor(node),
       distance: distance(player.position, node),
-      note: `${node.available} ${ITEMS[def.yields].name.toLowerCase()} left${workable ? '' : ', you lack the know-how'}${
+      note: `${seen.visible ? `${node.available} ${ITEMS[def.yields].name.toLowerCase()} left` : seen.note}${
+        workable ? '' : ', you lack the know-how'
+      }${
         def.requiresTool ? ', needs a pick' : ''
       }${
         (player.inventory[def.yields] ?? 0) >= PLENTY
@@ -211,23 +254,36 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
   for (const s of world.structures.values()) {
     const def = STRUCTURES[s.type];
     const lit = s.type !== 'campfire' || (s.fuelUntil ?? 0) > now;
+    const seen = sighting(s.id, s);
+    if (!seen) continue;
+    const resting = def.restEnergy
+      ? [...world.players.values()].find((p) => p.task?.kind === 'rest' && p.task.structureId === s.id)
+      : undefined;
+    const current =
+      s.type === 'campfire'
+        ? lit
+          ? `burning for ${Math.max(0, Math.round(((s.fuelUntil ?? now) - now) / 60_000))} more min`
+          : 'burnt out; add wood to relight'
+        : def.restEnergy
+        ? resting
+          ? `occupied by ${raw.names[resting.id] ?? 'someone'}`
+          : 'free; rest here to recover energy'
+        : def.holdsMarks
+        ? `${s.markCount ?? 0} messages carved; read them by walking up to it`
+        : def.produces
+        ? `${Math.floor(s.stock ?? 0)} ${ITEMS[def.produces.item].name.toLowerCase()} ready`
+        : def.storageWeight
+        ? `${def.foodOnly ? 'shared food store, ' : ''}holds: ${describeStorage(s.contents ?? {})}`
+        : '';
     candidates.push({
       id: s.id,
       kind: `structure:${s.type}`,
       label: def.name,
       x: s.x,
       y: s.y,
+      area: areaFor(s),
       distance: distance(player.position, s),
-      note:
-        s.type === 'campfire'
-          ? lit
-            ? `burning for ${Math.max(0, Math.round(((s.fuelUntil ?? now) - now) / 60_000))} more min`
-            : 'burnt out; add wood to relight'
-          : def.produces
-          ? `${Math.floor(s.stock ?? 0)} ${ITEMS[def.produces.item].name.toLowerCase()} ready`
-          : def.storageWeight
-          ? `holds: ${describeStorage(s.contents ?? {})}`
-          : '',
+      note: seen.visible ? current : seen.note,
       priority: 0,
     });
   }
@@ -237,7 +293,15 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
   for (const c of candidates) {
     if (seenKinds.has(c.kind)) continue;
     seenKinds.add(c.kind);
-    entities.push({ id: c.id, label: c.label, x: c.x, y: c.y, distance: round1(c.distance), note: c.note });
+    entities.push({
+      id: c.id,
+      label: c.label,
+      x: c.x,
+      y: c.y,
+      area: c.area,
+      distance: round1(c.distance),
+      note: c.note,
+    });
     ids.add(c.id);
     if (entities.length >= MAX_PROMPT_ENTITIES) break;
   }
@@ -284,17 +348,27 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
   ).map((s) => ({ type: s, name: STRUCTURES[s].name, site: suggestSite(view, s, player) }));
   buildable.forEach((b) => ids.add(b.type));
 
+  const stone = known.has('symbolic_marking')
+    ? [...world.structures.values()]
+        .filter((s) => STRUCTURES[s.type].holdsMarks && distance(player.position, s) <= PERCEPTION_RADIUS)
+        .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0]
+    : undefined;
+  if (stone) ids.add(stone.id);
+
   const era = world.civ.era;
   const nextEraId = ERA_IDS[eraIndex(era) + 1];
   const clock = world.civ.clock(now);
   const today = gameDate(clock, now);
   const days = elapsedDays(clock, now);
   const age = Math.max(0, Math.floor(days - (player.bornDay ?? -FOUNDER_AGE_DAYS)));
+  const todaysPlan = raw.dayPlan && raw.dayPlan.day === today.day ? raw.dayPlan : undefined;
   return {
     name: raw.names[player.id] ?? player.id,
     identity: raw.identity,
     plan: raw.plan,
     date: `${formatDate(today)}, ${formatTime(today)} (${today.phase})`,
+    day: today.day,
+    hour: today.hour,
     shells: player.inventory.shells ?? 0,
     goodsWorth: goodsValue(player.inventory),
     age,
@@ -317,6 +391,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     craftable,
     buildable,
     bottlenecks: townBottlenecks(world, player, now),
+    canMark: stone?.id,
     market: marketView(world, player, raw.names, ids),
     suggestion: suggestNextStep({
       today: days,
@@ -331,6 +406,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       now,
       ids,
       agreedPlan: raw.agreedPlan?.text,
+      planBlock: todaysPlan && currentBlock(todaysPlan.blocks, today.hour),
     }),
     scratchpad: raw.scratchpad.slice(0, MAX_SCRATCHPAD_IN_PROMPT),
     lastHypothesis: raw.lastHypothesis,
@@ -339,6 +415,11 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       withNames: raw.agreedPlan.with.map((p) => raw.names[p] ?? p).join(', ') || 'someone',
     },
     repeatedFailures: repeatedFailures(raw.scratchpad),
+    dayPlan: todaysPlan && {
+      summary: todaysPlan.summary,
+      blocks: todaysPlan.blocks,
+      current: currentBlock(todaysPlan.blocks, today.hour),
+    },
     ids,
   };
 }
@@ -462,6 +543,9 @@ Actions (use ids exactly as listed above):
  {"kind":"talk","playerId":"p:2"}   (start a conversation to teach, learn, or research together)
  {"kind":"sell","structureId":"s:5","itemId":"flint","quantity":2,"price":5}   (at a market)
  {"kind":"buy","structureId":"s:5","offerId":3}   (at a market)
+ {"kind":"drop","itemId":"wood","quantity":4}   (set things down when too heavy to carry more)
+ {"kind":"rest","structureId":"s:6"}   (on a free sleeping mat, when tired)
+ {"kind":"mark","structureId":"s:7","text":"<up to 80 characters>"}   (carve on a message stone)
  {"kind":"move","x":10,"y":7}
  {"kind":"wait"}`;
 
@@ -502,6 +586,13 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
       `You are carrying more than you can (${ctx.weight}/${ctx.capacity}): you can't gather anything until you store, use, give away or eat some of it.`,
     );
   }
+  if (ctx.dayPlan) {
+    lines.push('', `## Your plan for today: ${ctx.dayPlan.summary}`);
+    for (const b of ctx.dayPlan.blocks) {
+      lines.push(`- ${b.from}:00-${b.to}:00 ${b.activity}${b === ctx.dayPlan.current ? '   <- now' : ''}`);
+    }
+    lines.push(`Do the step that moves the current block forward, unless survival or something new demands otherwise.`);
+  }
   if (ctx.agreedPlan) {
     lines.push(
       '',
@@ -533,7 +624,9 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
   lines.push('', `## Nearby (id, what, where, distance, status)`);
   if (ctx.entities.length === 0) lines.push('- Nothing nearby.');
   for (const e of ctx.entities) {
-    lines.push(`- ${e.id}: ${e.label} at (${e.x}, ${e.y}), ${e.distance} away${e.note ? `, ${e.note}` : ''}`);
+    lines.push(
+      `- ${e.id}: ${e.label}${e.area ? ` in ${e.area}` : ''} at (${e.x}, ${e.y}), ${e.distance} away${e.note ? `, ${e.note}` : ''}`,
+    );
   }
   lines.push('', `## People`);
   if (ctx.people.length === 0) lines.push('- Nobody else is around.');
@@ -547,6 +640,11 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
 
   lines.push('', `## You could do right now`);
   lines.push(`- Craft: ${ctx.craftable.length > 0 ? ctx.craftable.join(', ') : 'nothing yet'}`);
+  if (ctx.canMark) {
+    lines.push(
+      `- Carve a short message (news, a warning, where to find something) on message stone ${ctx.canMark} for everyone who passes: {"kind":"mark","structureId":"${ctx.canMark}","text":"..."}`,
+    );
+  }
   lines.push(
     `- Build: ${
       ctx.buildable.length > 0
@@ -626,6 +724,9 @@ export const thinkActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('buy'), structureId: id, offerId: int.min(1) }),
   z.object({ kind: z.literal('move'), x: int.min(0).max(1000), y: int.min(0).max(1000) }),
   z.object({ kind: z.literal('wait') }),
+  z.object({ kind: z.literal('rest'), structureId: id }),
+  z.object({ kind: z.literal('drop'), itemId: id, quantity: int.min(1).max(100) }),
+  z.object({ kind: z.literal('mark'), structureId: id, text: z.string().trim().min(3).max(200) }),
 ]);
 
 export const decisionSchema = z.object({
@@ -784,7 +885,25 @@ export function researchConversationPrompt(
   const lines = [
     `You are a brilliant early human. Use this conversation to make progress: share what you know, learn what they know, and reason through problems together. Talk naturally and concretely about cause and effect.`,
   ];
-  if (goalTechId && isTechId(goalTechId)) lines.push(`You are working toward ${TECHS[goalTechId].name}: ${TECHS[goalTechId].insight}`);
+  // What's settled: ideas you both understand are everyday knowledge by now, not open
+  // questions. Without this, people keep rediscovering fire in every conversation.
+  const settled = [...mine].filter((t) => theirs.has(t));
+  if (settled.length > 0) {
+    lines.push(
+      `You both already understand ${settled.map((t) => TECHS[t].name).join(', ')}. These are settled, everyday knowledge, not open questions: don't debate or re-test them (e.g. which wood burns best). Talk about what comes next.`,
+    );
+  }
+  if (goalTechId && isTechId(goalTechId) && !mine.has(goalTechId)) {
+    lines.push(`You are working toward ${TECHS[goalTechId].name}: ${TECHS[goalTechId].insight}`);
+  }
+  // The newest open problems on your own frontier, so there's always something fresh to discuss.
+  const nextIdeas = adjacentTechs(mine)
+    .filter((t) => t !== goalTechId && !sharedFrontier.includes(t))
+    .sort((a, b) => eraIndex(TECHS[b].era) - eraIndex(TECHS[a].era))
+    .slice(0, 2);
+  if (nextIdeas.length > 0) {
+    lines.push(`Open problems you could raise: ${nextIdeas.map((t) => `${TECHS[t].name} (${TECHS[t].insight})`).join('; ')}.`);
+  }
   if (canTeach.length > 0) lines.push(`You could teach ${other.name}: ${fmt(canTeach)}.`);
   if (canLearn.length > 0) lines.push(`${other.name} understands things you don't: ${fmt(canLearn)}; ask them to explain.`);
   if (sharedFrontier.length > 0) lines.push(`Ideas you could work out together: ${fmt(sharedFrontier)}.`);
@@ -827,7 +946,75 @@ export function researchConversationPrompt(
  * use what has been unlocked. Smaller models follow this kind of scaffold far better than
  * they plan multi-step research on their own. It is only a hint in the prompt.
  */
-export function suggestNextStep(args: {
+/**
+ * The suggested next step, made weight-aware: a gather with no room left to carry even one
+ * more becomes "set down what you don't need" instead, so a full pack never loops.
+ */
+export function suggestNextStep(args: Parameters<typeof suggestNextStepRaw>[0]): CognitionContext['suggestion'] {
+  const suggestion = suggestNextStepRaw(args);
+  if (suggestion?.action.kind !== 'gather') return suggestion;
+  const targetId = suggestion.action.targetId;
+  const node = [...args.world.resourceNodes.values()].find((n) => n.id === targetId);
+  const item = node ? RESOURCE_TYPES[node.type].yields : undefined;
+  if (!item || inventoryFitProblem(args.world, args.player, { [item]: 1 }) === null) return suggestion;
+  return lightenSuggestion(args, item, suggestion.action.quantity ?? 5) ?? suggestion;
+}
+
+/**
+ * If `action` is a gather the pack has no room for (not even one unit), the drop that
+ * makes room; otherwise undefined. Checked before acting so a full pack never wastes a
+ * turn failing "Too heavy".
+ */
+export function roomMakingDrop(
+  raw: Pick<CognitionRaw, 'world' | 'playerId'>,
+  context: Pick<CognitionContext, 'frontier'> & { goal?: { id: string } },
+  action: { kind: string; targetId?: string; quantity?: number },
+): CognitionContext['suggestion'] {
+  if (action.kind !== 'gather' || !action.targetId) return undefined;
+  const world = new World(raw.world);
+  const player = world.players.get(raw.playerId as GameId<'players'>);
+  if (!player) return undefined;
+  const node = [...world.resourceNodes.values()].find((n) => n.id === action.targetId);
+  const item = node && RESOURCE_TYPES[node.type].yields;
+  if (!item) return undefined;
+  if (inventoryFitProblem(world, player, { [item]: 1 }) === null) return undefined;
+  const goalId = context.goal && isTechId(context.goal.id) ? context.goal.id : undefined;
+  return lightenSuggestion(
+    { world, player, goalId, frontier: context.frontier },
+    item,
+    action.quantity ?? 5,
+  );
+}
+
+/** What to set down to make room for `quantity` of `item`: the heaviest thing not needed. */
+export function lightenSuggestion(
+  args: { world: World; player: Player; goalId?: TechId; frontier: FrontierTech[] },
+  item: ItemId,
+  quantity: number,
+): CognitionContext['suggestion'] {
+  const { world, player } = args;
+  const needed = neededItems(args.goalId, args.frontier, player);
+  const capacity = carryCapacity(world, player);
+  const room = inventoryWeight(player.inventory) + ITEMS[item].weight * Math.max(1, quantity) - capacity;
+  const options = (Object.entries(player.inventory) as Array<[ItemId, number]>)
+    .filter(([i, q]) => isItemId(i) && q > 0 && i !== item && i !== 'shells' && !needed.has(i))
+    .map(([i, q]) => {
+      // Keep one of each tool and a little food; everything else can go.
+      const keep = ITEMS[i].tool ? 1 : ITEMS[i].food ? 2 : 0;
+      return { item: i, spare: Math.max(0, q - keep), weight: ITEMS[i].weight };
+    })
+    .filter((o) => o.spare > 0 && o.weight > 0)
+    .sort((a, b) => b.spare * b.weight - a.spare * a.weight);
+  const best = options[0];
+  if (!best) return undefined;
+  const quantityToDrop = Math.min(best.spare, Math.max(1, Math.ceil(room / best.weight)));
+  return {
+    action: { kind: 'drop', itemId: best.item, quantity: quantityToDrop },
+    why: `you can't carry any more ${ITEMS[item].name.toLowerCase()}; set down ${quantityToDrop} ${ITEMS[best.item].name.toLowerCase()} you don't need first.`,
+  };
+}
+
+function suggestNextStepRaw(args: {
   world: World;
   player: Player;
   known: Set<TechId>;
@@ -840,6 +1027,8 @@ export function suggestNextStep(args: {
   today: number;
   ids: Set<string>;
   agreedPlan?: string;
+  /** The current block of today's plan. */
+  planBlock?: PlanBlock;
 }): CognitionContext['suggestion'] {
   const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids, agreedPlan } =
     args;
@@ -866,6 +1055,22 @@ export function suggestNextStep(args: {
     }
   }
 
+  // 1b'. Exhausted but fed: lie down on a free sleeping mat if there's one close by.
+  if (player.energy <= 30 && player.hunger < 45) {
+    const mat = [...world.structures.values()]
+      .filter(
+        (s) =>
+          STRUCTURES[s.type].restEnergy &&
+          distance(s, player.position) <= 20 &&
+          ![...world.players.values()].some((p) => p.task?.kind === 'rest' && p.task.structureId === s.id),
+      )
+      .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
+    if (mat) {
+      ids.add(mat.id);
+      return { action: { kind: 'rest', structureId: mat.id }, why: 'you are worn out; a rest on the sleeping mat restores energy fast.' };
+    }
+  }
+
   // 1c. Do what you agreed to in conversation.
   if (agreedPlan) {
     const planned = planSuggestion(agreedPlan, args);
@@ -879,6 +1084,16 @@ export function suggestNextStep(args: {
   // 3. Fire is the key to cooking and to families: build or relight one if nobody has.
   const fire = fireSuggestion(world, player, known, buildable, now, ids);
   if (fire) return fire;
+
+  // 3b. Work through today's plan.
+  if (args.planBlock) {
+    const planned = planSuggestion(
+      args.planBlock.activity,
+      args,
+      `your plan for ${args.planBlock.from}:00-${args.planBlock.to}:00 is "${args.planBlock.activity}"; this does it.`,
+    );
+    if (planned) return planned;
+  }
 
   // 4. Spread knowledge: learning from someone is far faster than re-inventing, and an idea
   // held by one person dies with them. Not straight after a conversation, though, or
@@ -976,6 +1191,7 @@ export function mentions(text: string, ...names: string[]) {
 
 const CRAFT_WORDS = /\b(craft|make|shape|knap|twist|weave|cook|roast|carve|fire)\w*/i;
 const BUILD_WORDS = /\b(build|set up|put up|raise)\b/i;
+const TALK_WORDS = /\b(teach|tell|talk|ask|show|share|meet|discuss)\w*/i;
 const RESEARCH_WORDS = /\b(research|study|figure|work out|think|experiment|test|learn)\w*/i;
 
 /** Turns a plan agreed in conversation ("gather 5 flint") into a concrete action, if it can. */
@@ -989,10 +1205,11 @@ export function planSuggestion(
     craftable: string[];
     buildable: CognitionContext['buildable'];
     ids: Set<string>;
+    people?: CognitionContext['people'];
   },
+  why = `you agreed to "${plan}"; this does it.`,
 ): CognitionContext['suggestion'] {
   const { world, player, known, frontier, craftable, buildable, ids } = args;
-  const why = `you agreed to "${plan}"; this does it.`;
   const recipe = craftable.find((r) => mentions(plan, r, RECIPES[r as keyof typeof RECIPES].name));
   const build = buildable.find((x) => x.site && mentions(plan, x.type, x.name));
   const tech = frontier.find((f) => mentions(plan, f.id, f.name));
@@ -1001,6 +1218,11 @@ export function planSuggestion(
     return { action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y }, why };
   }
   if (tech && RESEARCH_WORDS.test(plan)) return { action: { kind: 'research', techId: tech.id }, why };
+  // Teaching or asking someone by name means talking to them.
+  if (TALK_WORDS.test(plan)) {
+    const person = args.people?.find((p) => p.free && mentions(plan, p.name));
+    if (person) return { action: { kind: 'talk', playerId: person.id }, why };
+  }
   // Otherwise, fetch whatever material the plan names.
   for (const item of Object.keys(ITEMS) as ItemId[]) {
     if (!mentions(plan, item, ITEMS[item].name)) continue;
@@ -1127,7 +1349,10 @@ const KIND_SYNONYMS: Record<string, string> = {
   store: 'store', deposit: 'store',
   talk: 'talk', speak: 'talk', chat: 'talk', converse: 'talk',
   move: 'move', walk: 'move', go: 'move', travel: 'move',
-  wait: 'wait', idle: 'wait', rest: 'wait', sleep: 'wait',
+  wait: 'wait', idle: 'wait',
+  rest: 'rest', sleep: 'rest', liedown: 'rest', nap: 'rest',
+  mark: 'mark', carve: 'mark', inscribe: 'mark', write: 'mark',
+  drop: 'drop', discard: 'drop', throwaway: 'drop', setdown: 'drop', leave: 'drop',
 };
 
 // The one id-like field each single-argument action needs.
@@ -1139,6 +1364,8 @@ const MAIN_FIELD: Record<string, string> = {
   talk: 'playerId',
   tendFire: 'structureId',
   build: 'structureType',
+  rest: 'structureId',
+  drop: 'itemId',
 };
 
 const DECISION_KEYS = new Set(['thought', 'hypothesis', 'goalTechId', 'action']);
@@ -1189,6 +1416,11 @@ export function repairDecision(json: unknown): unknown {
     }
     for (const k of ['id', 'item', 'tech', 'recipe', 'player']) if (k !== field) delete a[k];
     if (typeof a.target === 'string' && field !== 'target') delete a.target;
+    // "Rest" with no mat named just means taking a break.
+    if (a.kind === 'rest' && typeof a.structureId !== 'string') {
+      for (const k of Object.keys(a)) delete a[k];
+      a.kind = 'wait';
+    }
     decision.action = a;
   }
   return decision;
@@ -1235,6 +1467,16 @@ function marketView(
 
 function words(text: string) {
   return new Set(text.toLowerCase().replace(/\[\[[^\]]*\]\]/g, '').match(/[a-z']+/g) ?? []);
+}
+
+/** Whether a message is mostly a sign-off ("See you at the fire pit at 1 pm!"). */
+export function isFarewell(text: string) {
+  const t = text.toLowerCase();
+  if (!/\b(see you|goodbye|good bye|farewell|bye|until (then|later|tomorrow)|take care|safe travels)\b/.test(t)) {
+    return false;
+  }
+  // A goodbye tacked onto real content isn't just a farewell.
+  return (t.match(/[a-z']+/g) ?? []).length <= 18;
 }
 
 /** Whether two messages say essentially the same thing (word overlap). */

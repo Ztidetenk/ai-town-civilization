@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { Id } from '../../convex/_generated/dataModel';
@@ -8,6 +9,7 @@ import type { Player } from '../../convex/aiTown/player.ts';
 import { ageInDays, dateFromDays, elapsedDays, formatDate } from '../../data/calendar.ts';
 import { ServerGame } from '../hooks/serverGame.ts';
 import { taskLabel } from '../civ/civUi.ts';
+import MindPanel from './MindPanel.tsx';
 
 // The body of a person's page: how they're faring, what they own, what they're doing and
 // thinking, and what they know.
@@ -16,7 +18,7 @@ function Need({ label, value, max, tone }: { label: string; value: number; max: 
   const pct = Math.max(0, Math.min(100, (value / max) * 100));
   return (
     <div>
-      <div className="flex justify-between text-[12.5px]">
+      <div className="flex justify-between text-[18px]">
         <span className="text-sepia">{label}</span>
         <span className="font-bold text-ink tabular-nums">{Math.round(value)}</span>
       </div>
@@ -39,7 +41,7 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
     <section>
       <div className="flex items-baseline justify-between">
         <h3 className="eyebrow text-sepia">{title}</h3>
-        {aside !== undefined && <span className="text-[12px] text-sepia tabular-nums">{aside}</span>}
+        {aside !== undefined && <span className="text-[18px] text-sepia tabular-nums">{aside}</span>}
       </div>
       <div className="mt-1.5">{children}</div>
     </section>
@@ -56,7 +58,15 @@ export default function CivPlayerInfo({
   player: Player;
 }) {
   const agent = [...game.world.agents.values()].find((a) => a.playerId === player.id);
+  const [view, setView] = useState<'life' | 'mind'>('life');
   const mind = useQuery(api.world.agentMind, agent ? { worldId, playerId: player.id } : 'skip');
+  // Repeated outcomes collapse into one line with a count.
+  const lately: Array<{ _id: string; kind: string; text: string; count: number }> = [];
+  for (const s of mind?.scratchpad ?? []) {
+    const last = lately[lately.length - 1];
+    if (last && last.kind === s.kind && last.text === s.text) last.count += 1;
+    else lately.push({ _id: s._id, kind: s.kind, text: s.text, count: 1 });
+  }
   const now = Date.now();
   const known = [...knownTechs(game.world, player)];
   const inventory = Object.entries(player.inventory).filter(([i, q]) => q > 0 && i !== 'shells');
@@ -69,13 +79,41 @@ export default function CivPlayerInfo({
   const stage = age === undefined ? undefined : age < ADULT_AGE_DAYS ? 'child' : age >= ELDER_AGE_DAYS ? 'elder' : 'adult';
   const parents = (player.parents ?? []).map((id) => game.playerDescriptions.get(id as any)?.name ?? 'someone');
 
+  const switcher = agent && (
+    <div className="flex gap-2" role="tablist" aria-label="Page">
+      {(['life', 'mind'] as const).map((v) => (
+        <button
+          key={v}
+          type="button"
+          role="tab"
+          aria-selected={view === v}
+          aria-pressed={view === v}
+          onClick={() => setView(v)}
+          className="btn-page flex-1"
+        >
+          {v === 'life' ? 'Life' : 'Mind'}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (agent && view === 'mind') {
+    return (
+      <div className="space-y-5">
+        {switcher}
+        <MindPanel worldId={worldId} game={game} playerId={player.id} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
+      {switcher}
       {/* Life and body */}
       <div className="card grid grid-cols-2 gap-x-4 gap-y-3">
         <Need label="Energy" value={player.energy} max={MAX_ENERGY} tone="bg-moss" />
         <Need label="Hunger" value={player.hunger} max={MAX_HUNGER} tone={player.hunger >= 70 ? 'bg-rust' : 'bg-ochre'} />
-        <div className="col-span-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px]">
+        <div className="col-span-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[18px]">
           {age !== undefined && (
             <span>
               <span className="text-sepia">Age </span>
@@ -97,12 +135,12 @@ export default function CivPlayerInfo({
       <div className="flex items-end justify-between px-1">
         <div>
           <div className="eyebrow text-sepia">Money</div>
-          <div className="font-display text-[26px] leading-none text-ink tabular-nums">
+          <div className="font-display text-[16px] leading-none text-ink tabular-nums">
             🐚 {player.inventory.shells ?? 0}
-            <span className="ml-1 font-body text-[14px] text-sepia">shells</span>
+            <span className="ml-1 font-body text-[20px] text-sepia">shells</span>
           </div>
         </div>
-        <div className="text-right text-[13px] text-sepia">
+        <div className="text-right text-[18px] text-sepia">
           goods worth
           <div className="font-bold text-ink tabular-nums">~{goodsValue(player.inventory)} shells</div>
         </div>
@@ -111,7 +149,7 @@ export default function CivPlayerInfo({
       {/* Mind */}
       {(task || goal || mind?.hypothesis) && (
         <Section title="On their mind">
-          <div className="space-y-1.5 text-[14.5px] text-ink">
+          <div className="space-y-1.5 text-[20px] text-ink">
             {task && <p>{task}</p>}
             {goal && (
               <p>
@@ -126,7 +164,7 @@ export default function CivPlayerInfo({
               </p>
             )}
             {mind?.hypothesis && (
-              <blockquote className="border-l-2 border-ember/70 pl-3 text-[15.5px] leading-snug text-ink/[0.85]">
+              <blockquote className="border-l-2 border-ember/70 pl-3 text-[20px] leading-snug text-ink/[0.85]">
                 {mind.hypothesis.text}
               </blockquote>
             )}
@@ -141,7 +179,7 @@ export default function CivPlayerInfo({
         }`}
       >
         {inventory.length === 0 ? (
-          <p className="text-[14px] text-sepia">Empty-handed</p>
+          <p className="text-[20px] text-sepia">Empty-handed</p>
         ) : (
           <ul className="flex flex-wrap gap-1.5">
             {inventory.map(([item, qty]) => (
@@ -161,7 +199,7 @@ export default function CivPlayerInfo({
 
       <Section title="Understands" aside={known.length}>
         {known.length === 0 ? (
-          <p className="text-[14px] text-sepia">Nothing yet beyond instinct</p>
+          <p className="text-[20px] text-sepia">Nothing yet beyond instinct</p>
         ) : (
           <ul className="flex flex-wrap gap-1.5">
             {known.map((t) => {
@@ -188,7 +226,7 @@ export default function CivPlayerInfo({
               const tech = TECHS[t as keyof typeof TECHS];
               return (
                 <li key={t}>
-                  <div className="flex justify-between text-[13.5px]">
+                  <div className="flex justify-between text-[18px]">
                     <span className="text-ink">{tech.name}</span>
                     <span className="text-sepia tabular-nums">
                       {Math.round(points)}/{tech.requiredCognitiveProgress}
@@ -204,10 +242,10 @@ export default function CivPlayerInfo({
         </Section>
       )}
 
-      {mind && mind.scratchpad.length > 0 && (
+      {lately.length > 0 && (
         <Section title="Lately">
-          <ul className="space-y-1 text-[13.5px] leading-snug">
-            {mind.scratchpad.map((s) => (
+          <ul className="space-y-1 text-[18px] leading-snug">
+            {lately.map((s) => (
               <li key={s._id} className="flex gap-2">
                 <span
                   aria-label={s.kind}
@@ -215,7 +253,10 @@ export default function CivPlayerInfo({
                 >
                   {s.kind === 'failure' ? '✗' : s.kind === 'success' ? '✓' : '·'}
                 </span>
-                <span className={s.kind === 'failure' ? 'text-rust' : 'text-ink/90'}>{s.text}</span>
+                <span className={s.kind === 'failure' ? 'text-rust' : 'text-ink/90'}>
+                  {s.text}
+                  {s.count > 1 && <span className="ml-1 text-sepia tabular-nums">×{s.count}</span>}
+                </span>
               </li>
             ))}
           </ul>

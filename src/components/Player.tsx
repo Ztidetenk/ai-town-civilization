@@ -22,10 +22,12 @@ export const Player = ({
   player,
   onClick,
   historicalTime,
+  thought,
 }: {
   game: ServerGame;
   isViewer: boolean;
   player: ServerPlayer;
+  thought?: string;
 
   onClick: SelectElement;
   historicalTime?: number;
@@ -80,6 +82,7 @@ export const Player = ({
             : undefined
         }
         badge={playerBadge(game.world, player)}
+        thought={isSpeaking ? undefined : thought}
         isViewer={isViewer}
         textureUrl={character.textureUrl}
         spritesheetData={character.spritesheetData}

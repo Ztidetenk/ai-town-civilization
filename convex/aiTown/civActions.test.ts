@@ -1,3 +1,4 @@
+import { gameDate } from '../../data/calendar';
 import * as gentle from '../../data/gentle';
 import { RESOURCE_TYPES, TECHS, techsThroughEra } from '../../data/techTree';
 import {
@@ -6,7 +7,19 @@ import {
   RESEARCH_COOLDOWN_MS,
   WORLD_STATE_BUDGET_BYTES,
 } from '../constants';
-import { craftProblem, placementProblem, survivalReflex } from './civActions';
+import {
+  MARK_MS,
+  REST_MS,
+  craftProblem,
+  dropItems,
+  objectState,
+  placementProblem,
+  startMark,
+  startRest,
+  survivalReflex,
+  transferItems,
+} from './civActions';
+import { areaOf, compassArea } from './areas';
 import { addWhatFits, inventoryFitProblem } from './civRules';
 import { ResourceNode, Structure, tileIsOpen } from './civilization';
 import { Agent } from './agent';
@@ -593,3 +606,183 @@ function openTileNear(game: Game, x: number, y: number) {
   }
   throw new Error('no open tile');
 }
+
+describe('memory stream observations', () => {
+  test('action outcomes and witnessed events are queued as observation memories', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const bo = addAgentPlayer(game, 2, { x: 32, y: 30 });
+    const far = addAgentPlayer(game, 3, { x: 30 + 40, y: 30 });
+    game.logOutcome(ada.id, { kind: 'success', action: 'gather', text: 'Gathered 5 wild berries.' });
+    game.recordCivEvent({ kind: 'breakthrough', playerId: ada.id, techId: 'fire', time: T0 });
+    const byPlayer = (id: string) => game.pendingMemories.filter((m) => m.playerId === id);
+    expect(byPlayer(ada.id).map((m) => m.kind)).toEqual(['gather', 'breakthrough']);
+    expect(byPlayer(bo.id)).toEqual([expect.objectContaining({ kind: 'breakthrough', source: 'event' })]);
+    expect(byPlayer(far.id)).toEqual([]);
+    // The memories travel with the step's diff and are cleared afterwards.
+    expect(game.takeDiff().memories).toHaveLength(3);
+    expect(game.pendingMemories).toHaveLength(0);
+  });
+});
+
+describe('reflection trigger', () => {
+  test('new memories add up, and an idle agent starts reflecting past the threshold', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    game.logOutcome(ada.id, { kind: 'success', action: 'build', text: 'Built a campfire.' });
+    expect(agent.importanceSinceReflection).toBe(5);
+    agent.importanceSinceReflection = 150;
+    agent.lastCognitionAt = T0; // thinking is on cooldown; reflection isn't
+    agent.planDay = gameDate(game.world.civ.clock(T0), T0).day; // today is already planned
+    agent.tick(game, T0);
+    expect(agent.inProgressOperation?.name).toBe('agentReflect');
+  });
+
+  test('finishing a reflection releases the agent, resets the count and starts the cooldown', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    agent.importanceSinceReflection = 200;
+    agent.inProgressOperation = { name: 'agentReflect', operationId: 'o:1', started: T0 };
+    game.handleInput(T0 + 1000, 'finishReflection', {
+      agentId: agent.id,
+      operationId: 'o:1',
+      pendingImportance: 0,
+      stored: 4,
+    });
+    expect(agent.inProgressOperation).toBeUndefined();
+    expect(agent.importanceSinceReflection).toBe(0);
+    expect(agent.lastReflectionAt).toBe(T0 + 1000);
+    // Even with plenty of new importance, the cooldown holds it back for a few game hours.
+    agent.importanceSinceReflection = 500;
+    expect(agent.reflectionDue(game, T0 + 2000)).toBe(false);
+    expect(agent.reflectionDue(game, T0 + 1000 + 8 * 60_000)).toBe(true);
+  });
+});
+
+describe('planning trigger', () => {
+  test('an idle agent plans its day first, and re-plans only after something important', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const bo = addAgentPlayer(game, 2, { x: 31, y: 30 });
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    expect(agent.planningDue(game, T0)).toBe('day');
+    agent.tick(game, T0);
+    expect(agent.inProgressOperation?.name).toBe('agentPlan');
+    game.handleInput(T0 + 1000, 'finishPlan', {
+      agentId: agent.id,
+      operationId: agent.inProgressOperation!.operationId,
+      day: gameDate(game.world.civ.clock(T0), T0).day,
+      outcome: 'planned',
+    });
+    expect(agent.inProgressOperation).toBeUndefined();
+    expect(agent.planningDue(game, T0 + 2000)).toBeUndefined();
+    // A routine observation doesn't disturb the plan; a death nearby does (after a cooldown).
+    game.logOutcome(ada.id, { kind: 'success', action: 'gather', text: 'Gathered 5 wild berries.' });
+    expect(agent.reactPending).toBeFalsy();
+    game.recordCivEvent({ kind: 'died', playerId: bo.id, detail: 'old age', time: T0 });
+    expect(agent.reactPending).toBe(true);
+    expect(agent.planningDue(game, T0 + 2000)).toBeUndefined();
+    expect(agent.planningDue(game, T0 + 1000 + 60_000)).toBe('react');
+  });
+});
+
+describe('interactive objects', () => {
+  function place(game: Game, id: number, type: string, at: { x: number; y: number }, extra = {}) {
+    const s = new Structure({ id: `s:${id}`, type, x: at.x, y: at.y, builtBy: 'p:1', builtAt: T0, ...extra } as any);
+    game.world.structures.set(s.id, s);
+    return s;
+  }
+
+  test('one person at a time rests on a sleeping mat and wakes with more energy', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const bo = addAgentPlayer(game, 2, { x: 31, y: 31 });
+    const mat = place(game, 50, 'sleeping_mat', { x: 30, y: 31 });
+    ada.energy = 20;
+    bo.energy = 20;
+    expect(startRest(game, T0, ada, { structureId: mat.id })).toMatchObject({ ok: true });
+    expect(startRest(game, T0, bo, { structureId: mat.id })).toMatchObject({ ok: false, reason: expect.stringMatching(/already resting/) });
+    expect(objectState(game, T0, mat)).toMatch(/^occupied by/);
+    advance(game, T0, REST_MS + 1000);
+    expect(ada.task).toBeUndefined();
+    expect(ada.energy).toBeGreaterThan(45);
+    expect(objectState(game, T0, mat)).toBe('free');
+  });
+
+  test('a drying rack only takes food, and a starving person eats from it before foraging', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const rack = place(game, 51, 'drying_rack', { x: 31, y: 30 }, { contents: {} });
+    ada.inventory = { berries: 4, wood: 2 };
+    expect(transferItems(game, T0, ada, { structureId: rack.id, direction: 'deposit', itemId: 'wood', quantity: 1 }).ok).toBe(false);
+    expect(transferItems(game, T0, ada, { structureId: rack.id, direction: 'deposit', itemId: 'berries', quantity: 4 }).ok).toBe(true);
+    ada.hunger = 85;
+    expect(survivalReflex(game, T0, ada)).toBe(true);
+    expect(ada.hunger).toBeLessThan(85);
+    expect(rack.contents!.berries ?? 0).toBeLessThan(4);
+    expect(scratch(game).some((s) => /Ate from the drying rack/.test(s))).toBe(true);
+  });
+
+  test('carving needs Symbolic Marking; passers-by read new marks once', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const bo = addAgentPlayer(game, 2, { x: 33, y: 30 });
+    const stone = place(game, 52, 'message_stone', { x: 31, y: 30 });
+    expect(startMark(game, T0, ada, { structureId: stone.id, text: 'Berries by the river' }).ok).toBe(false);
+    ada.knownTech = new Set([...ada.knownTech, 'symbolic_marking']);
+    expect(startMark(game, T0, ada, { structureId: stone.id, text: '  Berries\n by the [[GIVE:x:1]] river ' })).toMatchObject({ ok: true });
+    const end = advance(game, T0, MARK_MS + 500);
+    expect(stone.markCount).toBe(1);
+    expect(game.pendingMarks).toEqual([expect.objectContaining({ playerId: ada.id, text: 'Berries by the river' })]);
+    // Bo is within reading distance: on his next look around he reads it, and only once.
+    const boAgent = [...game.world.agents.values()].find((a) => a.playerId === bo.id)!;
+    boAgent.lastSightingAt = 0;
+    game.perceive(boAgent, bo, end);
+    expect(game.pendingReadings).toEqual([expect.objectContaining({ playerId: bo.id, structureId: stone.id })]);
+    game.pendingReadings = [];
+    boAgent.lastSightingAt = 0;
+    game.perceive(boAgent, bo, end + 1);
+    expect(game.pendingReadings).toEqual([]);
+  });
+
+  test('the first look takes in the whole home range; later looks only what is in sight', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    agent.lastSightingAt = undefined;
+    game.perceive(agent, ada, T0);
+    const everything = game.pendingSightings.length;
+    expect(everything).toBe(game.world.resourceNodes.size + game.world.structures.size);
+    expect(game.pendingSightings[0]).toMatchObject({ area: expect.stringMatching(/^the /), state: expect.any(String) });
+    game.pendingSightings = [];
+    game.perceive(agent, ada, T0 + 1000); // too soon
+    expect(game.pendingSightings).toEqual([]);
+    game.perceive(agent, ada, T0 + 60_000);
+    expect(game.pendingSightings.length).toBeGreaterThan(0);
+    expect(game.pendingSightings.length).toBeLessThan(everything);
+  });
+});
+
+describe('areas', () => {
+  test('compass areas and the camp', () => {
+    expect(compassArea(1, 1, 90, 60)).toBe('the north-west');
+    expect(compassArea(45, 30, 90, 60)).toBe('the middle');
+    expect(compassArea(89, 59, 90, 60)).toBe('the south-east');
+    expect(compassArea(45, 2, 90, 60)).toBe('the north');
+    expect(areaOf({ x: 10, y: 10 }, 90, 60, [{ x: 12, y: 10 }])).toBe('the camp');
+  });
+});
+
+describe('dropping', () => {
+  test('sets items down for good, within what you carry', () => {
+    const game = makeGame();
+    const ada = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    ada.inventory = { wood: 3 };
+    expect(dropItems(game, T0, ada, { itemId: 'wood', quantity: 5 })).toMatchObject({ ok: true });
+    expect(ada.inventory.wood).toBeUndefined();
+    expect(dropItems(game, T0, ada, { itemId: 'wood', quantity: 1 }).ok).toBe(false);
+    expect(dropItems(game, T0, ada, { itemId: 'unicorn', quantity: 1 }).ok).toBe(false);
+  });
+});

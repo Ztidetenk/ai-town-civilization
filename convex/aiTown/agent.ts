@@ -21,6 +21,12 @@ import { distance } from '../util/geometry';
 import { internal } from '../_generated/api';
 import { movePlayer } from './movement';
 import { bestCarriedFood, isStarving, survivalReflex } from './civActions';
+import { dayLength, gameDate } from '../../data/calendar';
+import { REACT_COOLDOWN_GAME_HOURS } from '../agent/planPrompts';
+import {
+  REFLECTION_COOLDOWN_GAME_HOURS,
+  REFLECTION_THRESHOLD,
+} from '../agent/reflectionPrompts';
 
 export class Agent {
   id: GameId<'agents'>;
@@ -37,11 +43,32 @@ export class Agent {
   lastCognitionAt?: number;
   // The tech this agent is currently working toward (details live in `researchLogs`).
   goalTechId?: string;
+  // Reflection bookkeeping (the reflections themselves live in the `memories` table):
+  // importance of memories gathered since the last reflection, and when that was.
+  importanceSinceReflection?: number;
+  lastReflectionAt?: number;
+  // Planning bookkeeping (the plans themselves live in `agentPlans`): the game day the
+  // agent has planned, whether something important happened that may call for re-planning,
+  // and when it last planned.
+  planDay?: number;
+  reactPending?: boolean;
+  lastPlanAt?: number;
+  // Perception bookkeeping: when the agent last looked around (what it saw goes to
+  // `knownPlaces`), and when it last read a message stone.
+  lastSightingAt?: number;
+  readMarksAt?: number;
 
   constructor(serialized: SerializedAgent) {
     const { id, lastConversation, lastInviteAttempt, inProgressOperation } = serialized;
     this.lastCognitionAt = serialized.lastCognitionAt;
     this.goalTechId = serialized.goalTechId;
+    this.importanceSinceReflection = serialized.importanceSinceReflection;
+    this.lastReflectionAt = serialized.lastReflectionAt;
+    this.planDay = serialized.planDay;
+    this.reactPending = serialized.reactPending;
+    this.lastPlanAt = serialized.lastPlanAt;
+    this.lastSightingAt = serialized.lastSightingAt;
+    this.readMarksAt = serialized.readMarksAt;
     const playerId = parseGameId('players', serialized.playerId);
     this.id = parseGameId('agents', id);
     this.playerId = playerId;
@@ -59,6 +86,8 @@ export class Agent {
     if (!player) {
       throw new Error(`Invalid player ID ${this.playerId}`);
     }
+    // Look around now and then: what's nearby (and its state) goes into known places.
+    game.perceive(this, player, now);
     if (this.inProgressOperation) {
       if (now < this.inProgressOperation.started + ACTION_TIMEOUT) {
         // Wait on the operation to finish.
@@ -95,6 +124,26 @@ export class Agent {
       }
       // Reflexes don't need a brain: eat when starving or exhausted, without an LLM call.
       if (survivalReflex(game, now, player)) {
+        return;
+      }
+      // Plan the day each morning, and reconsider the plan when something important happens.
+      const planMode = this.planningDue(game, now);
+      if (planMode) {
+        this.startOperation(game, now, 'agentPlan', {
+          worldId: game.worldId,
+          playerId: this.playerId,
+          agentId: this.id,
+          mode: planMode,
+        });
+        return;
+      }
+      // Step back and reflect once enough has happened (Park et al.'s reflection trigger).
+      if (this.reflectionDue(game, now)) {
+        this.startOperation(game, now, 'agentReflect', {
+          worldId: game.worldId,
+          playerId: this.playerId,
+          agentId: this.id,
+        });
         return;
       }
       // Circuit breaker: at most one LLM cognition call per MIN_LLM_COOLDOWN_MS of game
@@ -299,7 +348,30 @@ export class Agent {
       inProgressOperation: this.inProgressOperation,
       lastCognitionAt: this.lastCognitionAt,
       goalTechId: this.goalTechId,
+      importanceSinceReflection: this.importanceSinceReflection,
+      lastReflectionAt: this.lastReflectionAt,
+      planDay: this.planDay,
+      reactPending: this.reactPending,
+      lastPlanAt: this.lastPlanAt,
+      lastSightingAt: this.lastSightingAt,
+      readMarksAt: this.readMarksAt,
     };
+  }
+
+  /** 'day' when today isn't planned yet, 'react' when an important event awaits a check. */
+  planningDue(game: Game, now: number): 'day' | 'react' | undefined {
+    const clock = game.world.civ.clock(now);
+    if (this.planDay !== gameDate(clock, now).day) return 'day';
+    if (!this.reactPending) return undefined;
+    const cooldown = (dayLength(clock) / 24) * REACT_COOLDOWN_GAME_HOURS;
+    return this.lastPlanAt === undefined || now >= this.lastPlanAt + cooldown ? 'react' : undefined;
+  }
+
+  /** Enough important things have happened since the last reflection, and it's been a while. */
+  reflectionDue(game: Game, now: number) {
+    if ((this.importanceSinceReflection ?? 0) < REFLECTION_THRESHOLD) return false;
+    const cooldown = (dayLength(game.world.civ.clock(now)) / 24) * REFLECTION_COOLDOWN_GAME_HOURS;
+    return this.lastReflectionAt === undefined || now >= this.lastReflectionAt + cooldown;
   }
 }
 
@@ -318,6 +390,13 @@ export const serializedAgent = {
   ),
   lastCognitionAt: v.optional(v.number()),
   goalTechId: v.optional(v.string()),
+  importanceSinceReflection: v.optional(v.number()),
+  lastReflectionAt: v.optional(v.number()),
+  planDay: v.optional(v.number()),
+  reactPending: v.optional(v.boolean()),
+  lastPlanAt: v.optional(v.number()),
+  lastSightingAt: v.optional(v.number()),
+  readMarksAt: v.optional(v.number()),
 };
 export type SerializedAgent = ObjectType<typeof serializedAgent>;
 
@@ -337,6 +416,12 @@ export async function runAgentOperation(ctx: MutationCtx, operation: string, arg
       break;
     case 'agentThink':
       reference = internal.aiTown.agentOperations.agentThink;
+      break;
+    case 'agentReflect':
+      reference = internal.aiTown.agentOperations.agentReflect;
+      break;
+    case 'agentPlan':
+      reference = internal.aiTown.agentOperations.agentPlan;
       break;
     default:
       throw new Error(`Unknown operation: ${operation}`);

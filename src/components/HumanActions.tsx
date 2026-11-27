@@ -14,7 +14,7 @@ import { toastOnError } from '../toasts.ts';
 function Action({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button
-      className="btn-page px-2.5 py-1 text-[13px] font-bold"
+      className="btn-page px-2.5 py-1 text-[18px] font-bold"
       onClick={onClick}
     >
       {label}
@@ -60,7 +60,7 @@ export default function HumanActions({
   return (
     <div className="rounded-md bg-ember/10 p-3 ring-1 ring-ember/40">
       <div className="space-y-2.5">
-        <h3 className="page-title text-[18px]">What will you do?</h3>
+        <h3 className="page-title text-[12px]">What will you do?</h3>
         <Section title="Gather">
           {nodes.map((n) => (
             <Action
@@ -128,7 +128,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     <div>
       <p className="eyebrow text-sepia">{title}</p>
       {items.length === 0 ? (
-        <p className="text-[13px] text-sepia/80">Nothing right now</p>
+        <p className="text-[18px] text-sepia/80">Nothing right now</p>
       ) : (
         <div className="mt-1 flex flex-wrap gap-1.5">{children}</div>
       )}

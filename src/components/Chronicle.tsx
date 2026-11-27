@@ -17,19 +17,19 @@ export default function Chronicle({ worldId, game }: { worldId: Id<'worlds'>; ga
   return (
     <div className="space-y-6">
       <section>
-        <h2 className="page-title text-[22px]">The band over time</h2>
-        <p className="text-[13px] text-sepia">One entry per day.</p>
+        <h2 className="page-title text-[16px]">The band over time</h2>
+        <p className="text-[18px] text-sepia">One entry per day.</p>
         <div className="mt-3">
-          {history === undefined ? <p className="text-[14px] text-sepia">Reading the record…</p> : <HistoryChart rows={history} />}
+          {history === undefined ? <p className="text-[20px] text-sepia">Reading the record…</p> : <HistoryChart rows={history} />}
         </div>
       </section>
 
       <section>
-        <h2 className="page-title text-[22px]">Chronicle</h2>
+        <h2 className="page-title text-[16px]">Chronicle</h2>
         {events === undefined ? (
-          <p className="mt-2 text-[14px] text-sepia">Reading the record…</p>
+          <p className="mt-2 text-[20px] text-sepia">Reading the record…</p>
         ) : events.length === 0 ? (
-          <p className="mt-2 text-[16px] text-ink/80">
+          <p className="mt-2 text-[22px] text-ink/80">
             Nothing worth writing down yet. The band is still finding its feet.
           </p>
         ) : (
@@ -42,15 +42,15 @@ export default function Chronicle({ worldId, game }: { worldId: Id<'worlds'>; ga
                 <li key={e._id} className="relative animate-rise" style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
                   <span
                     className={
-                      'absolute -left-[27px] top-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full text-[11px] ' +
+                      'absolute -left-[27px] top-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full text-[16px] ' +
                       (major ? 'bg-ember/20 ring-1 ring-ember' : 'bg-vellum ring-1 ring-rule')
                     }
                     aria-hidden
                   >
                     {icon}
                   </span>
-                  <p className={major ? 'text-[15px] font-bold text-ink' : 'text-[14.5px] text-ink'}>{text}</p>
-                  <p className="text-[12px] text-sepia">
+                  <p className={major ? 'text-[20px] font-bold text-ink' : 'text-[20px] text-ink'}>{text}</p>
+                  <p className="text-[18px] text-sepia">
                     Day {when.day} · {formatTime(when)}
                     {e.time > Date.now() - 1000 * 60 ? ' · just now' : ''}
                   </p>
@@ -61,7 +61,7 @@ export default function Chronicle({ worldId, game }: { worldId: Id<'worlds'>; ga
         )}
       </section>
 
-      <p className="text-[12px] text-sepia/80">
+      <p className="text-[18px] text-sepia/80">
         Founded {formatFounding(clock, game)}.
       </p>
     </div>

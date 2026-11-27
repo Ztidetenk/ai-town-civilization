@@ -17,6 +17,9 @@ import { ServerGame } from '../hooks/serverGame.ts';
 import { CivLayer, NightOverlay } from './CivLayer.tsx';
 import { darkness, gameDate } from '../../data/calendar.ts';
 
+// How long a thought stays visible above someone's head.
+const THOUGHT_SHOWN_MS = 25_000;
+
 export const PixiGame = (props: {
   worldId: Id<'worlds'>;
   engineId: Id<'engines'>;
@@ -31,6 +34,12 @@ export const PixiGame = (props: {
   const viewportRef = useRef<Viewport | undefined>();
 
   const humanTokenIdentifier = useQuery(api.world.userStatus, { worldId: props.worldId }) ?? null;
+  // Fresh thoughts float above people's heads for a little while.
+  const thoughts = useQuery(api.inspector.thoughts, { worldId: props.worldId });
+  const freshThought = (playerId: string) => {
+    const t = thoughts?.find((x) => x.playerId === playerId);
+    return t && Date.now() - t.time < THOUGHT_SHOWN_MS ? t.thought : undefined;
+  };
   const humanPlayerId = [...props.game.world.players.values()].find(
     (p) => p.human === humanTokenIdentifier,
   )?.id;
@@ -140,6 +149,7 @@ export const PixiGame = (props: {
           isViewer={p.id === humanPlayerId}
           onClick={props.setSelectedElement}
           historicalTime={props.historicalTime}
+          thought={freshThought(p.id)}
         />
       ))}
     </PixiViewport>
