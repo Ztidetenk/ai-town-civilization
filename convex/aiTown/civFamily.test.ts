@@ -708,3 +708,68 @@ describe('a full pack', () => {
     expect(roomMakingDrop(light, ctx, { kind: 'wait' })).toBeUndefined();
   });
 });
+
+describe('fetching what a discovery still needs', () => {
+  function haftingScene(inventory: Record<string, number>) {
+    const { game, ada, bo, fire } = familyScene();
+    game.world.conversations.clear();
+    game.world.structures.delete(fire.id);
+    ada.knownTech = new Set(['observation', 'foraging', 'stone_knapping', 'cordage']);
+    bo.knownTech = new Set(ada.knownTech);
+    ada.hunger = 10;
+    ada.lastResearchAt = T0; // just researched: the next step is materials
+    ada.researchProgress = { hafting: 80 };
+    ada.inventory = inventory;
+    return { game, ada };
+  }
+  const yields = (game: Game, id: string) => {
+    const node = game.world.resourceNodes.get(id as any);
+    return node && RESOURCE_TYPES[node.type].yields;
+  };
+
+  test('a gatherable material comes first', () => {
+    const { game, ada } = haftingScene({ wood: 3 });
+    const ctx = contextFor(game, ada.id, T0, { goalTechId: 'hafting' });
+    expect(ctx.suggestion?.action.kind).toBe('gather');
+    expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('stone');
+  });
+
+  test('a crafted material is made when its inputs are carried', () => {
+    const { game, ada } = haftingScene({ wood: 3, stone: 2, fiber: 3 });
+    const ctx = contextFor(game, ada.id, T0, { goalTechId: 'hafting' });
+    expect(ctx.suggestion?.action).toEqual({ kind: 'craft', recipeId: 'rope' });
+  });
+
+  test("otherwise the crafted material's inputs are fetched", () => {
+    const { game, ada } = haftingScene({ wood: 3, stone: 2 });
+    const ctx = contextFor(game, ada.id, T0, { goalTechId: 'hafting' });
+    expect(ctx.suggestion?.action.kind).toBe('gather');
+    expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('fiber');
+    expect(ctx.suggestion?.why).toMatch(/twist rope/);
+  });
+
+  test('an agreed plan to fetch what is already carried is treated as done', () => {
+    const { game, ada } = haftingScene({ wood: 6 });
+    const ctx = contextFor(game, ada.id, T0, {
+      goalTechId: 'hafting',
+      agreedPlan: { text: 'gather 3 strong branches for the axe', with: ['p:1'] },
+    });
+    expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('stone');
+  });
+
+  test('a plan naming branches still means wood when there is too little', () => {
+    const { game, ada } = haftingScene({ wood: 1 });
+    const ctx = contextFor(game, ada.id, T0, {
+      agreedPlan: { text: 'gather 3 strong branches for the axe', with: ['p:1'] },
+    });
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather', quantity: 3 });
+    expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('wood');
+  });
+
+  test('people who know the same things are described as having nothing to teach', () => {
+    const { game, ada } = haftingScene({});
+    const ctx = contextFor(game, ada.id, T0);
+    const prompt = buildCognitionMessages(ctx, []).map((m) => m.content).join('\n');
+    expect(prompt).toMatch(/Bo, .*knows everything you know/);
+  });
+});

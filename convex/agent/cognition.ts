@@ -634,6 +634,9 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     const flows = [
       p.canTeachYou.length > 0 ? `could teach you ${p.canTeachYou.slice(0, 3).join(', ')}` : '',
       p.couldLearn.length > 0 ? `could learn ${p.couldLearn.slice(0, 3).join(', ')} from you` : '',
+      p.canTeachYou.length === 0 && p.couldLearn.length === 0
+        ? 'knows everything you know (nothing to teach either way; talk only to plan work)'
+        : '',
     ].filter(Boolean);
     lines.push(`- ${p.id}: ${p.name}, ${p.distance} away, ${p.free ? 'free to talk' : 'busy talking'}${flows.length ? `; ${flows.join('; ')}` : ''}`);
   }
@@ -1136,16 +1139,11 @@ function suggestNextStepRaw(args: {
           : `${tech.name} is ${Math.round(progress)}/${tech.requiredCognitiveProgress} understood; keep reasoning.`,
       };
     }
-    // 3. Fetch a missing prototype material from the nearest workable source.
+    // 3. Fetch a missing prototype material from the nearest workable source, or make it
+    // if it's something crafted (rope from fiber, say).
     for (const { item, missing: short } of missing) {
-      const node = nearestSource(world, player, known, item);
-      if (node) {
-        ids.add(node.id);
-        return {
-          action: { kind: 'gather', targetId: node.id, quantity: Math.min(5, short + 1) },
-          why: `${tech.name} needs ${ITEMS[item].name.toLowerCase()} for its prototype; the nearest is at (${node.x}, ${node.y}).`,
-        };
-      }
+      const fetched = fetchOrMake(args, item, short, `${tech.name} needs ${ITEMS[item].name.toLowerCase()} for its prototype`);
+      if (fetched) return fetched;
     }
   }
   // 4. Use what has been unlocked.
@@ -1159,6 +1157,44 @@ function suggestNextStepRaw(args: {
   if (craftable.length > 0) {
     const recipe = RECIPES[craftable[0] as keyof typeof RECIPES];
     return { action: { kind: 'craft', recipeId: craftable[0] }, why: `you have everything to ${recipe.name.toLowerCase()}.` };
+  }
+  return undefined;
+}
+
+/**
+ * How to come by `short` more of `item`: gather it, craft it, or gather what its recipe
+ * still lacks. Undefined if none of that is possible yet.
+ */
+function fetchOrMake(
+  args: { world: World; player: Player; known: Set<TechId>; craftable: string[]; ids: Set<string> },
+  item: ItemId,
+  short: number,
+  reason: string,
+): CognitionContext['suggestion'] {
+  const { world, player, known, craftable, ids } = args;
+  const node = nearestSource(world, player, known, item);
+  if (node) {
+    ids.add(node.id);
+    return {
+      action: { kind: 'gather', targetId: node.id, quantity: Math.min(5, short + 1) },
+      why: `${reason}; the nearest is at (${node.x}, ${node.y}).`,
+    };
+  }
+  const recipeId = RECIPE_IDS.find((r) => RECIPES[r].output.item === item && canUseRecipe(r, known));
+  if (!recipeId) return undefined;
+  const recipe = RECIPES[recipeId];
+  if (craftable.includes(recipeId)) {
+    return { action: { kind: 'craft', recipeId }, why: `${reason}; you can ${recipe.name.toLowerCase()} now.` };
+  }
+  for (const { item: input, missing } of missingItems(player.inventory, recipe.inputs)) {
+    const source = nearestSource(world, player, known, input);
+    if (source) {
+      ids.add(source.id);
+      return {
+        action: { kind: 'gather', targetId: source.id, quantity: Math.min(5, missing + 1) },
+        why: `${reason}; to ${recipe.name.toLowerCase()} you need ${ITEMS[input].name.toLowerCase()}, the nearest at (${source.x}, ${source.y}).`,
+      };
+    }
   }
   return undefined;
 }
@@ -1188,6 +1224,13 @@ export function mentions(text: string, ...names: string[]) {
     return stem.length >= 4 && t.includes(` ${stem}`);
   });
 }
+
+// Everyday words for materials, so "gather 3 strong branches" counts as wood.
+const ITEM_ALIASES: Partial<Record<ItemId, string[]>> = {
+  wood: ['branch', 'branches', 'stick', 'sticks', 'log', 'logs', 'timber'],
+  stone: ['rock', 'rocks', 'pebble', 'pebbles'],
+  fiber: ['fibre', 'fibres', 'reed', 'reeds', 'grass'],
+};
 
 const CRAFT_WORDS = /\b(craft|make|shape|knap|twist|weave|cook|roast|carve|fire)\w*/i;
 const BUILD_WORDS = /\b(build|set up|put up|raise)\b/i;
@@ -1223,13 +1266,15 @@ export function planSuggestion(
     const person = args.people?.find((p) => p.free && mentions(plan, p.name));
     if (person) return { action: { kind: 'talk', playerId: person.id }, why };
   }
-  // Otherwise, fetch whatever material the plan names.
+  // Otherwise, fetch whatever material the plan names, unless enough is already carried
+  // (then that part of the plan is done and other work comes first).
   for (const item of Object.keys(ITEMS) as ItemId[]) {
-    if (!mentions(plan, item, ITEMS[item].name)) continue;
+    if (!mentions(plan, item, ITEMS[item].name, ...(ITEM_ALIASES[item] ?? []))) continue;
+    const n = Number(plan.match(/\b(\d+)\b/)?.[1] ?? 5);
+    if ((player.inventory[item] ?? 0) >= n) continue;
     const node = nearestSource(world, player, known, item);
     if (node) {
       ids.add(node.id);
-      const n = Number(plan.match(/\b(\d+)\b/)?.[1] ?? 5);
       return { action: { kind: 'gather', targetId: node.id, quantity: Math.max(1, Math.min(10, n)) }, why };
     }
   }
