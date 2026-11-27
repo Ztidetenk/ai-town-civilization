@@ -20,7 +20,7 @@ import { MutationCtx } from '../_generated/server';
 import { distance } from '../util/geometry';
 import { internal } from '../_generated/api';
 import { movePlayer } from './movement';
-import { survivalReflex } from './civActions';
+import { bestCarriedFood, isStarving, survivalReflex } from './civActions';
 
 export class Agent {
   id: GameId<'agents'>;
@@ -115,6 +115,32 @@ export class Agent {
         ([id]) => id !== player.id,
       )!;
       const otherPlayer = game.world.players.get(otherPlayerId)!;
+      // Hunger doesn't wait for a conversation: eat carried food while talking, and with
+      // nothing to eat, walk away to find some.
+      survivalReflex(game, now, player);
+      if (isStarving(player) && !bestCarriedFood(player)) {
+        const typing = conversation.isTyping;
+        if (member.status.kind !== 'participating' || !conversation.lastMessage) {
+          console.log(`${player.id} is starving; leaving conversation with ${otherPlayer.id}.`);
+          conversation.leave(game, now, player);
+          return;
+        }
+        if (!typing) {
+          console.log(`${player.id} is starving; saying goodbye to ${otherPlayer.id}.`);
+          const messageUuid = crypto.randomUUID();
+          conversation.setIsTyping(now, player, messageUuid);
+          this.startOperation(game, now, 'agentGenerateMessage', {
+            worldId: game.worldId,
+            playerId: player.id,
+            agentId: this.id,
+            conversationId: conversation.id,
+            otherPlayerId: otherPlayer.id,
+            messageUuid,
+            type: 'leave',
+          });
+        }
+        return;
+      }
       if (member.status.kind === 'invited') {
         // Accept a conversation with another agent with some probability and with
         // a human unconditionally.

@@ -7,7 +7,7 @@ import { api, internal } from '../_generated/api';
 import * as embeddingsCache from './embeddingsCache';
 import { GameId, conversationId, playerId } from '../aiTown/ids';
 import { NUM_MEMORIES_TO_SEARCH } from '../constants';
-import { researchConversationPrompt } from './cognition';
+import { researchConversationPrompt, tooSimilar } from './cognition';
 
 const selfInternal = internal.agent.conversation;
 
@@ -103,7 +103,7 @@ export async function continueConversationMessage(
   const memories = await memory.searchMemories(ctx, player.id as GameId<'players'>, embedding, 3);
   const prompt = [
     `You are ${player.name}, and you're currently in a conversation with ${otherPlayer.name}.`,
-    `The conversation started at ${started.toLocaleString()}. It's now ${now.toLocaleString()}.`,
+    `The conversation started at ${started.toLocaleString()}. It's now ${new Date(now).toLocaleString()}.`,
   ];
   prompt.push(...agentPrompts(otherPlayer, agent, otherAgent ?? null));
   prompt.push(...untrustedMemoryInstructions(memories));
@@ -111,6 +111,8 @@ export async function continueConversationMessage(
   prompt.push(
     `Below is the current chat history between you and ${otherPlayer.name}.`,
     `DO NOT greet them again. Do NOT use the word "Hey" too often. Your response should be brief and within 200 characters.`,
+    `Never repeat or paraphrase anything already said, by either of you. Every message must add something new: a fact, an observation, a question, or a decision.`,
+    `Settle quickly on ONE concrete next step for each of you (e.g. "I gather 5 flint, you craft a flint knife"). Once it is agreed, say a short goodbye instead of restating it.`,
   );
 
   const llmMessages: LLMMessage[] = [
@@ -130,12 +132,31 @@ export async function continueConversationMessage(
   const lastPrompt = `${player.name} to ${otherPlayer.name}:`;
   llmMessages.push({ role: 'user', content: lastPrompt });
 
-  const { content } = await chatCompletion({
-    messages: llmMessages,
-    max_tokens: 300,
-    stop: stopWords(otherPlayer.name, player.name),
-  });
-  return trimContentPrefx(content, lastPrompt);
+  const said = llmMessages
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => String(m.content).replace(/^[^:]*:\s*/, ''))
+    .slice(-6);
+  let reply = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { content } = await chatCompletion({
+      messages:
+        attempt === 0
+          ? llmMessages
+          : [
+              ...llmMessages.slice(0, -1),
+              {
+                role: 'user',
+                content: `That just repeats what was already said. Say something new, or say goodbye. ${lastPrompt}`,
+              },
+            ],
+      max_tokens: 300,
+      stop: stopWords(otherPlayer.name, player.name),
+    });
+    reply = trimContentPrefx(content, lastPrompt);
+    if (!said.some((prev) => tooSimilar(prev, reply))) break;
+    console.log(`${player.name} echoed an earlier message; regenerating.`);
+  }
+  return reply;
 }
 
 export async function leaveConversationMessage(
@@ -214,7 +235,7 @@ function previousConversationPrompt(
     prompt.push(
       `Last time you chatted with ${
         otherPlayer.name
-      } it was ${prev.toLocaleString()}. It's now ${now.toLocaleString()}.`,
+      } it was ${prev.toLocaleString()}. It's now ${new Date(now).toLocaleString()}.`,
     );
   }
   return prompt;
@@ -256,10 +277,13 @@ async function previousMessages(
   const llmMessages: LLMMessage[] = [];
   const prevMessages = await ctx.runQuery(api.messages.listMessages, { worldId, conversationId });
   for (const message of prevMessages) {
-    const author = message.author === player.id ? player : otherPlayer;
-    const recipient = message.author === player.id ? otherPlayer : player;
+    const mine = message.author === player.id;
+    const author = mine ? player : otherPlayer;
+    const recipient = mine ? otherPlayer : player;
+    // Your own lines go in as the assistant's turns, so the model sees what it already said
+    // instead of treating every line as something to answer (or copy).
     llmMessages.push({
-      role: 'user',
+      role: mine ? 'assistant' : 'user',
       content: `${author.name} to ${recipient.name}: ${message.text}`,
     });
   }

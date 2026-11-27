@@ -241,7 +241,12 @@ describe('calendar and new resources in existing worlds', () => {
   });
 });
 
-function contextFor(game: Game, playerId: string, now: number) {
+function contextFor(
+  game: Game,
+  playerId: string,
+  now: number,
+  extra: Partial<Parameters<typeof buildCognitionContext>[0]> = {},
+) {
   return buildCognitionContext(
     {
       world: game.world.serialize(),
@@ -251,6 +256,7 @@ function contextFor(game: Game, playerId: string, now: number) {
       identity: '',
       plan: '',
       scratchpad: [],
+      ...extra,
     },
     now,
   );
@@ -473,7 +479,7 @@ describe('knowledge spreading', () => {
     game.world.structures.delete(fire.id); // no family nudge
     ada.knownTech = new Set(['observation']);
     bo.knownTech = new Set(['observation', 'foraging', 'stone_knapping']);
-    ada.hunger = 50; // not eligible for a family either
+    ada.hunger = 42; // not eligible for a family either
     let ctx = contextFor(game, ada.id, T0);
     expect(ctx.suggestion).toMatchObject({ action: { kind: 'talk', playerId: bo.id }, why: expect.stringMatching(/understands/) });
     ctx = contextFor(game, bo.id, T0);
@@ -580,5 +586,35 @@ describe('markets', () => {
     expect(ctx.market?.offers[0]).toMatch(new RegExp(`offer 4: 2 flint for 5 shells \\(fair price ~${2 * itemValue('flint')}\\) from Bo`));
     const r = parseDecision(`{"action":{"kind":"buy","structureId":"${market.id}","offerId":4}}`);
     expect(r.ok && r.decision.action).toEqual({ kind: 'buy', structureId: market.id, offerId: 4 });
+  });
+});
+
+describe('following through and staying fed', () => {
+  test('hungry with no food: the hint is to gather wild food', () => {
+    const { game, ada } = familyScene();
+    ada.inventory = {};
+    ada.hunger = 60;
+    const ctx = contextFor(game, ada.id, T0);
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather' });
+    expect(ctx.suggestion?.why).toMatch(/carry no food/);
+  });
+
+  test('a plan agreed in conversation becomes the next step, and no new talk is suggested', () => {
+    const { game, ada } = familyScene();
+    game.world.conversations.clear();
+    ada.knownTech = new Set(['observation', 'foraging', 'stone_knapping']);
+    ada.inventory = {};
+    const ctx = contextFor(game, ada.id, T0, { agreedPlan: { text: 'gather 4 flint', with: ['p:1'] } });
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'gather', quantity: 4 });
+    const node = game.world.resourceNodes.get((ctx.suggestion!.action as any).targetId);
+    expect(node?.type).toBe('flint_deposit');
+    expect(ctx.agreedPlan).toEqual({ text: 'gather 4 flint', withNames: 'Bo' });
+  });
+
+  test('failures repeated in the scratchpad are called out', () => {
+    const { game, ada } = familyScene();
+    const fail = { kind: 'failure', action: 'craft', text: "You don't know how to twist rope yet." };
+    const ctx = contextFor(game, ada.id, T0, { scratchpad: [fail, fail] });
+    expect(ctx.repeatedFailures).toEqual(["craft: You don't know how to twist rope yet."]);
   });
 });

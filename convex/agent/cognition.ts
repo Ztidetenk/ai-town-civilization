@@ -70,6 +70,8 @@ export type CognitionRaw = {
   goalTechId?: string;
   scratchpad: Array<{ kind: string; action: string; text: string }>;
   lastHypothesis?: string;
+  /** What this agent agreed to do in its latest conversation, if still pending. */
+  agreedPlan?: { text: string; with: string[] };
 };
 
 type FrontierTech = {
@@ -118,6 +120,9 @@ export type CognitionContext = {
   bottlenecks: string[];
   scratchpad: Array<{ kind: string; action: string; text: string }>;
   lastHypothesis?: string;
+  agreedPlan?: { text: string; withNames: string };
+  /** Failures seen more than once recently: don't try these again. */
+  repeatedFailures: string[];
   /** IDs the model may reference, for the parser's sanity checks. */
   ids: Set<string>;
 };
@@ -325,11 +330,28 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       buildable,
       now,
       ids,
+      agreedPlan: raw.agreedPlan?.text,
     }),
     scratchpad: raw.scratchpad.slice(0, MAX_SCRATCHPAD_IN_PROMPT),
     lastHypothesis: raw.lastHypothesis,
+    agreedPlan: raw.agreedPlan && {
+      text: raw.agreedPlan.text,
+      withNames: raw.agreedPlan.with.map((p) => raw.names[p] ?? p).join(', ') || 'someone',
+    },
+    repeatedFailures: repeatedFailures(raw.scratchpad),
     ids,
   };
+}
+
+/** Failure messages that appear at least twice in the recent scratchpad. */
+export function repeatedFailures(scratchpad: Array<{ kind: string; action: string; text: string }>) {
+  const counts = new Map<string, number>();
+  for (const s of scratchpad) {
+    if (s.kind !== 'failure') continue;
+    const key = `${s.action}: ${s.text}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()].filter(([, n]) => n >= 2).map(([k]) => k).slice(0, 3);
 }
 
 function describeStorage(inventory: Record<string, number>) {
@@ -475,6 +497,19 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     );
   }
   if (ctx.lastHypothesis) lines.push(`Your last hypothesis: ${ctx.lastHypothesis}`);
+  if (ctx.weight > ctx.capacity) {
+    lines.push(
+      `You are carrying more than you can (${ctx.weight}/${ctx.capacity}): you can't gather anything until you store, use, give away or eat some of it.`,
+    );
+  }
+  if (ctx.agreedPlan) {
+    lines.push(
+      '',
+      `## What you agreed to do`,
+      `In your last conversation with ${ctx.agreedPlan.withNames} you agreed: ${ctx.agreedPlan.text}.`,
+      `Follow through now with an action that does it (unless you must eat first). Don't start another conversation to talk about it again.`,
+    );
+  }
 
   if (ctx.suggestion) {
     lines.push(
@@ -534,6 +569,10 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
   if (ctx.scratchpad.length > 0) {
     lines.push('', `## What happened recently (newest first; learn from failures, don't repeat them)`);
     for (const s of ctx.scratchpad) lines.push(`- [${s.kind}] ${s.action}: ${s.text}`);
+  }
+  if (ctx.repeatedFailures.length > 0) {
+    lines.push('', `## Stop trying these: they failed more than once and will fail again`);
+    for (const f of ctx.repeatedFailures) lines.push(`- ${f}`);
   }
   lines.push('', DECISION_FORMAT);
 
@@ -800,8 +839,10 @@ export function suggestNextStep(args: {
   now: number;
   today: number;
   ids: Set<string>;
+  agreedPlan?: string;
 }): CognitionContext['suggestion'] {
-  const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids } = args;
+  const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids, agreedPlan } =
+    args;
 
   // 1. Eat the most nourishing food carried when getting hungry.
   if (player.hunger >= 50 || player.energy <= 35) {
@@ -813,6 +854,24 @@ export function suggestNextStep(args: {
     }
   }
 
+  // 1b. Nothing to eat: go and get some before anything else.
+  if (player.hunger >= 45 || player.energy <= 35) {
+    const source = nearestFoodNode(world, player, known);
+    if (source) {
+      ids.add(source.id);
+      return {
+        action: { kind: 'gather', targetId: source.id, quantity: 5 },
+        why: `you are hungry and carry no food; the nearest ${source.label} is at (${source.x}, ${source.y}). Nothing matters if you starve.`,
+      };
+    }
+  }
+
+  // 1c. Do what you agreed to in conversation.
+  if (agreedPlan) {
+    const planned = planSuggestion(agreedPlan, args);
+    if (planned) return planned;
+  }
+
   // 2. Grow the band: two well-fed adults by a burning fire who talk may start a family.
   const family = familySuggestion(world, player, now, today);
   if (family) return family;
@@ -822,15 +881,19 @@ export function suggestNextStep(args: {
   if (fire) return fire;
 
   // 4. Spread knowledge: learning from someone is far faster than re-inventing, and an idea
-  // held by one person dies with them.
-  const teacher = people.find((p) => p.free && p.canTeachYou.length > 0);
+  // held by one person dies with them. Not straight after a conversation, though, or
+  // people talk in circles and never act on what they said.
+  const agent = [...world.agents.values()].find((a) => a.playerId === player.id);
+  const talkedRecently =
+    !!agreedPlan || (agent?.lastConversation !== undefined && now < agent.lastConversation + TALK_REST_MS);
+  const teacher = talkedRecently ? undefined : people.find((p) => p.free && p.canTeachYou.length > 0);
   if (teacher) {
     return {
       action: { kind: 'talk', playerId: teacher.id },
       why: `${teacher.name} understands ${teacher.canTeachYou[0]}, which you don't; talking is far faster than working it out alone.`,
     };
   }
-  const pupil = people.find((p) => p.free && p.couldLearn.length > 0);
+  const pupil = talkedRecently ? undefined : people.find((p) => p.free && p.couldLearn.length > 0);
   if (pupil && (pupil.couldLearn.length >= 2 || player.knownTech.size >= 3)) {
     return {
       action: { kind: 'talk', playerId: pupil.id },
@@ -882,6 +945,74 @@ export function suggestNextStep(args: {
     const recipe = RECIPES[craftable[0] as keyof typeof RECIPES];
     return { action: { kind: 'craft', recipeId: craftable[0] }, why: `you have everything to ${recipe.name.toLowerCase()}.` };
   }
+  return undefined;
+}
+
+// After a conversation, act for a while before being nudged into the next one.
+const TALK_REST_MS = 3 * 60_000;
+
+function nearestFoodNode(world: World, player: Player, known: Set<TechId>) {
+  let best: { id: string; x: number; y: number; d: number; label: string } | undefined;
+  for (const n of world.resourceNodes.values()) {
+    const def = RESOURCE_TYPES[n.type];
+    if (!ITEMS[def.yields].food || n.available < 1 || !canGatherResource(n.type, known)) continue;
+    const d = distance(player.position, n);
+    if (!best || d < best.d) best = { id: n.id, x: n.x, y: n.y, d, label: def.name.toLowerCase() };
+  }
+  return best;
+}
+
+/** Whether `text` mentions any of `names` (ids or display names; simple plurals allowed). */
+export function mentions(text: string, ...names: string[]) {
+  const t = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  return names.some((n) => {
+    const w = n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!w) return false;
+    if (t.includes(` ${w} `)) return true;
+    const stem = w.replace(/(ves|ies|es|s|fe|f|y)$/, '');
+    return stem.length >= 4 && t.includes(` ${stem}`);
+  });
+}
+
+const CRAFT_WORDS = /\b(craft|make|shape|knap|twist|weave|cook|roast|carve|fire)\w*/i;
+const BUILD_WORDS = /\b(build|set up|put up|raise)\b/i;
+const RESEARCH_WORDS = /\b(research|study|figure|work out|think|experiment|test|learn)\w*/i;
+
+/** Turns a plan agreed in conversation ("gather 5 flint") into a concrete action, if it can. */
+export function planSuggestion(
+  plan: string,
+  args: {
+    world: World;
+    player: Player;
+    known: Set<TechId>;
+    frontier: FrontierTech[];
+    craftable: string[];
+    buildable: CognitionContext['buildable'];
+    ids: Set<string>;
+  },
+): CognitionContext['suggestion'] {
+  const { world, player, known, frontier, craftable, buildable, ids } = args;
+  const why = `you agreed to "${plan}"; this does it.`;
+  const recipe = craftable.find((r) => mentions(plan, r, RECIPES[r as keyof typeof RECIPES].name));
+  const build = buildable.find((x) => x.site && mentions(plan, x.type, x.name));
+  const tech = frontier.find((f) => mentions(plan, f.id, f.name));
+  if (recipe && CRAFT_WORDS.test(plan)) return { action: { kind: 'craft', recipeId: recipe }, why };
+  if (build && BUILD_WORDS.test(plan)) {
+    return { action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y }, why };
+  }
+  if (tech && RESEARCH_WORDS.test(plan)) return { action: { kind: 'research', techId: tech.id }, why };
+  // Otherwise, fetch whatever material the plan names.
+  for (const item of Object.keys(ITEMS) as ItemId[]) {
+    if (!mentions(plan, item, ITEMS[item].name)) continue;
+    const node = nearestSource(world, player, known, item);
+    if (node) {
+      ids.add(node.id);
+      const n = Number(plan.match(/\b(\d+)\b/)?.[1] ?? 5);
+      return { action: { kind: 'gather', targetId: node.id, quantity: Math.max(1, Math.min(10, n)) }, why };
+    }
+  }
+  if (recipe) return { action: { kind: 'craft', recipeId: recipe }, why };
+  if (tech) return { action: { kind: 'research', techId: tech.id }, why };
   return undefined;
 }
 
@@ -1096,4 +1227,22 @@ function marketView(
     distance: Math.round(distance(market, player.position) * 10) / 10,
     offers,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Conversation hygiene
+// ---------------------------------------------------------------------------
+
+function words(text: string) {
+  return new Set(text.toLowerCase().replace(/\[\[[^\]]*\]\]/g, '').match(/[a-z']+/g) ?? []);
+}
+
+/** Whether two messages say essentially the same thing (word overlap). */
+export function tooSimilar(a: string, b: string) {
+  const wa = words(a);
+  const wb = words(b);
+  if (wa.size === 0 || wb.size === 0) return false;
+  let shared = 0;
+  for (const w of wa) if (wb.has(w)) shared++;
+  return shared / Math.max(wa.size, wb.size) >= 0.7;
 }

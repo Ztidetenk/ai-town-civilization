@@ -15,6 +15,7 @@ import {
   extractResearchTag,
   parseDecision,
   researchConversationPrompt,
+  tooSimilar,
 } from './cognition';
 
 const T0 = 1_700_000_000_000;
@@ -317,5 +318,13 @@ describe('teaching through a conversation message', () => {
     expect(bo.knownTech.has('observation')).toBe(true);
     expect(game.world.conversations.has('c:50' as GameId<'conversations'>)).toBe(false);
     expect(game.pendingScratchpad.map((e) => `${e.playerId}:${e.kind}`)).toEqual(['p:1:success', 'p:0:success']);
+  });
+});
+
+describe('echo detection', () => {
+  test('flags near-identical messages but not new ones', () => {
+    const a = "I'll gather the flint and you shape the knives. Then we test the woods.";
+    expect(tooSimilar(a, "I'll gather the flint and you shape the knives, then we test the woods!")).toBe(true);
+    expect(tooSimilar(a, 'Good idea. I found a reed bed by the river; I can twist some cordage.')).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { characters } from '../../data/characters';
 import { dateFromDays, formatDate } from '../../data/calendar';
-import { isTechId } from '../../data/techTree';
+import { ItemCounts, isTechId } from '../../data/techTree';
+import { addWhatFits, describeItems } from './civRules';
 import {
   ADULT_AGE_DAYS,
   BIRTH_CHANCE,
@@ -257,13 +258,20 @@ export function die(game: Game, now: number, player: Player, cause: string) {
     living.sort((x, y) => distance(x.position, player.position) - distance(y.position, player.position))[0];
   const estate = Object.entries(player.inventory).filter(([, q]) => q > 0);
   if (heir && estate.length > 0) {
-    // Inheritance ignores carry limits; the heir can store or use things afterwards.
-    for (const [item, qty] of estate) heir.inventory[item] = (heir.inventory[item] ?? 0) + qty;
+    // The heir takes what they can carry (food and shells first), the rest is shared among
+    // the others, and whatever nobody can carry is left behind, so an inheritance never
+    // pins a survivor in place.
+    let rest = addWhatFits(game.world, heir, Object.fromEntries(estate) as ItemCounts);
+    for (const other of living) {
+      if (other.id === heir.id || Object.keys(rest).length === 0) continue;
+      rest = addWhatFits(game.world, other, rest);
+    }
     const name = game.playerDescriptions.get(player.id)?.name ?? 'Someone';
+    const lost = Object.keys(rest).length ? ` Too much to carry; left behind: ${describeItems(rest)}.` : '';
     game.logOutcome(heir.id, {
       kind: 'observation',
       action: 'inherit',
-      text: `${name} died of ${cause}. You inherited their belongings.`,
+      text: `${name} died of ${cause}. You inherited what you could carry of their belongings.${lost}`,
     });
   }
   const age = ageOf(game, player, now);

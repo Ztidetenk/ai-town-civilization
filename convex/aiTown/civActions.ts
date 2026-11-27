@@ -61,6 +61,7 @@ import {
   ok,
   removeItems,
   round1,
+  shedLoad,
   techName,
 } from './civRules';
 import { ResourceNode, Structure, tileIsOpen } from './civilization';
@@ -286,7 +287,10 @@ export function startGather(
 /** Why `player` can't craft `recipeId` (ignoring location), or null if they can. */
 export function craftProblem(game: Game, player: Player, recipeId: string, now: number): string | null {
   if (!isRecipeId(recipeId)) {
-    return `"${recipeId}" isn't a known recipe.`;
+    if (isTechId(recipeId)) {
+      return `"${recipeId}" is an idea, not something you craft: use {"kind":"research","techId":"${recipeId}"} to work it out.`;
+    }
+    return `"${recipeId}" isn't a known recipe. Only craft recipes listed under "You could do right now".`;
   }
   const recipe = RECIPES[recipeId];
   if (!canUseRecipe(recipeId, knownTechs(game.world, player))) {
@@ -677,7 +681,12 @@ export function consumeItem(
 
 /** Why `player` can't work on `techId` right now, or null. */
 function researchProblem(game: Game, now: number, player: Player, techId: string): string | null {
-  if (!isTechId(techId)) return `"${techId}" isn't an idea anyone has a name for. Pick from the techs you could research.`;
+  if (!isTechId(techId)) {
+    if (isItemId(techId) || isRecipeId(techId)) {
+      return `"${techId}" is a thing you make or gather, not an idea to research. Pick an idea id from the research list.`;
+    }
+    return `"${techId}" isn't an idea anyone has a name for. Pick from the techs you could research.`;
+  }
   if (knows(game.world, player, techId)) return `Already understood: ${techName(techId)}.`;
   const missing = missingPrerequisites(techId, knownTechs(game.world, player));
   if (missing.length > 0) {
@@ -851,25 +860,91 @@ export function teach(
 // Reflexes
 // ---------------------------------------------------------------------------
 
-const REFLEX_HUNGER = 70;
-const REFLEX_ENERGY = 25;
+// Eat carried food on instinct from here.
+const REFLEX_HUNGER = 55;
+const REFLEX_ENERGY = 30;
+// With nothing to eat, drop everything and go find food from here.
+export const FORAGE_HUNGER = 70;
+export const FORAGE_ENERGY = 25;
+// Hungry or tired enough to walk out of a conversation to deal with it.
+export const STARVING_HUNGER = 80;
+export const STARVING_ENERGY = 15;
+// Eat until hunger is about this low.
+const SATED_HUNGER = 25;
+const FORAGE_BATCH = 5;
 
-/**
- * Eats the most nourishing food carried when starving or exhausted. Runs in the engine
- * without an LLM call. Returns true if the player ate.
- */
-export function survivalReflex(game: Game, now: number, player: Player): boolean {
-  if (player.hunger < REFLEX_HUNGER && player.energy > REFLEX_ENERGY) return false;
+export function bestCarriedFood(player: Player): ItemId | undefined {
   let best: ItemId | undefined;
   for (const [item, qty] of Object.entries(player.inventory)) {
     if (qty < 1 || !isItemId(item)) continue;
     const food = ITEMS[item].food;
     if (food && (!best || food.energy > ITEMS[best].food!.energy)) best = item;
   }
-  if (!best) return false;
-  const result = consumeItem(game, now, player, { itemId: best, quantity: 1 });
+  return best;
+}
+
+export function isStarving(player: Player) {
+  return player.hunger >= STARVING_HUNGER || player.energy <= STARVING_ENERGY;
+}
+
+/** The nearest wild food this player can gather right now, if any. */
+export function nearestFoodSource(game: Game, player: Player): ResourceNode | undefined {
+  const known = knownTechs(game.world, player);
+  let best: ResourceNode | undefined;
+  let bestDistance = Infinity;
+  for (const node of game.world.resourceNodes.values()) {
+    const def = RESOURCE_TYPES[node.type];
+    if (!ITEMS[def.yields].food || node.available < 1) continue;
+    if (!canGatherResource(node.type, known)) continue;
+    if (def.requiresTool && bestToolMultiplier(player.inventory, node.type) === 0) continue;
+    const d = distance(player.position, node);
+    if (d < bestDistance) {
+      best = node;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Keeps people alive without an LLM call: eats carried food once getting hungry, and when
+ * there's nothing to eat and hunger or exhaustion gets serious, sets down whatever is too
+ * heavy and walks to the nearest wild food to gather some. Returns true if it acted.
+ */
+export function survivalReflex(game: Game, now: number, player: Player): boolean {
+  if (player.hunger < REFLEX_HUNGER && player.energy > REFLEX_ENERGY) return false;
+  const best = bestCarriedFood(player);
+  if (best) {
+    const food = ITEMS[best].food!;
+    const wanted = Math.ceil(Math.max(0, player.hunger - SATED_HUNGER) / food.hunger);
+    const quantity = Math.max(1, Math.min(5, wanted, player.inventory[best] ?? 0));
+    const result = consumeItem(game, now, player, { itemId: best, quantity });
+    if (result.ok) {
+      game.logOutcome(player.id, { kind: 'observation', action: 'eat', text: `Ate on instinct. ${result.message}` });
+    }
+    return result.ok;
+  }
+  if (player.hunger < FORAGE_HUNGER && player.energy > FORAGE_ENERGY) return false;
+  if (inConversation(game, player)) return false;
+  const node = nearestFoodSource(game, player);
+  if (!node) return false;
+  const yields = RESOURCE_TYPES[node.type].yields;
+  const dropped = shedLoad(game.world, player, ITEMS[yields].weight * FORAGE_BATCH);
+  if (Object.keys(dropped).length > 0) {
+    game.logOutcome(player.id, {
+      kind: 'observation',
+      action: 'forage',
+      text: `Too weighed down to forage, so you set down ${describeItems(dropped)}.`,
+    });
+  }
+  const result = startGather(game, now, player, { targetId: node.id, quantity: FORAGE_BATCH });
+  // Failures aren't logged: this runs every tick, and the agent's own thinking takes over.
   if (result.ok) {
-    game.logOutcome(player.id, { kind: 'observation', action: 'eat', text: `Ate on instinct. ${result.message}` });
+    game.logOutcome(player.id, {
+      kind: 'observation',
+      action: 'forage',
+      text: `Starving with nothing to eat, you went foraging. ${result.message}`,
+    });
   }
   return result.ok;
 }

@@ -125,3 +125,60 @@ export function removeItems(inventory: Record<string, number>, items: ItemCounts
 export function round1(n: number) {
   return Math.round(n * 10) / 10;
 }
+
+/** Food first, then money, then the lightest things: the order a sensible person keeps. */
+function keepOrder(item: string) {
+  const def = ITEMS[item as ItemId];
+  if (!def) return 3;
+  if (def.food) return 0;
+  if (item === 'shells') return 1;
+  return 2;
+}
+
+/**
+ * Moves as much of `items` into `player`'s inventory as their carry limits allow (food
+ * first, then shells, then lighter goods). Returns whatever didn't fit.
+ */
+export function addWhatFits(world: World, player: Player, items: ItemCounts): ItemCounts {
+  const leftover: Record<string, number> = {};
+  const order = (Object.entries(items) as Array<[ItemId, number]>)
+    .filter(([, q]) => q > 0)
+    .sort(
+      ([a], [b]) =>
+        keepOrder(a) - keepOrder(b) || (ITEMS[a]?.weight ?? 1) - (ITEMS[b]?.weight ?? 1),
+    );
+  for (const [item, qty] of order) {
+    let taken = 0;
+    // Weight is linear, so find the most that fits with a quick search.
+    let lo = 0;
+    let hi = qty;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (inventoryFitProblem(world, player, { [item]: mid }) === null) lo = mid;
+      else hi = mid - 1;
+    }
+    taken = lo;
+    if (taken > 0) addItems(player.inventory, { [item]: taken });
+    if (qty - taken > 0) leftover[item] = qty - taken;
+  }
+  return leftover as ItemCounts;
+}
+
+/**
+ * Sets down the heaviest non-food goods until `player` has room for `room` more carry
+ * weight. Returns what was put down (empty if nothing needed to go).
+ */
+export function shedLoad(world: World, player: Player, room: number): ItemCounts {
+  const capacity = carryCapacity(world, player);
+  const dropped: Record<string, number> = {};
+  const candidates = (Object.keys(player.inventory) as ItemId[])
+    .filter((i) => keepOrder(i) >= 2 && (player.inventory[i] ?? 0) > 0)
+    .sort((a, b) => (ITEMS[b]?.weight ?? 1) - (ITEMS[a]?.weight ?? 1));
+  for (const item of candidates) {
+    while (inventoryWeight(player.inventory) + room > capacity + 1e-9 && (player.inventory[item] ?? 0) > 0) {
+      removeItems(player.inventory, { [item]: 1 });
+      dropped[item] = (dropped[item] ?? 0) + 1;
+    }
+  }
+  return dropped as ItemCounts;
+}

@@ -6,7 +6,8 @@ import {
   RESEARCH_COOLDOWN_MS,
   WORLD_STATE_BUDGET_BYTES,
 } from '../constants';
-import { placementProblem } from './civActions';
+import { craftProblem, placementProblem, survivalReflex } from './civActions';
+import { addWhatFits, inventoryFitProblem } from './civRules';
 import { ResourceNode, Structure, tileIsOpen } from './civilization';
 import { Agent } from './agent';
 import { Game } from './game';
@@ -466,12 +467,12 @@ describe('agent completion input', () => {
       action: { kind: 'craft', recipeId: 'iron_sword' },
       goalTechId: 'time_travel',
     });
-    expect(bad).toEqual({ ok: false, reason: '"iron_sword" isn\'t a known recipe.' });
+    expect(bad).toEqual({ ok: false, reason: expect.stringMatching(/^"iron_sword" isn't a known recipe\./) });
     expect(agent.inProgressOperation).toBeUndefined();
     expect(agent.goalTechId).toBeUndefined();
     expect(scratch(game)).toEqual([
       'failure:"time_travel" isn\'t a real tech; keep goals to ids from the tech list.',
-      'failure:"iron_sword" isn\'t a known recipe.',
+      expect.stringMatching(/^failure:"iron_sword" isn't a known recipe\./),
     ]);
 
     agent.inProgressOperation = { name: 'agentThink', operationId: 'o:2', started: T0 };
@@ -529,3 +530,66 @@ describe('state stays lean after play', () => {
     expect(bytes).toBeLessThan(WORLD_STATE_BUDGET_BYTES);
   });
 });
+
+describe('staying alive', () => {
+  test('a starving person with no food forages from the nearest wild food', () => {
+    const game = makeGame();
+    const bush = firstNode(game, 'berry_bush');
+    const p = addAgentPlayer(game, 1, openTileNear(game, bush.x, bush.y));
+    p.hunger = 80;
+    p.energy = 40;
+    expect(survivalReflex(game, T0, p)).toBe(true);
+    expect(p.task).toMatchObject({ kind: 'gather' });
+    expect(scratch(game).some((s) => /went foraging/.test(s))).toBe(true);
+  });
+
+  test('an overloaded forager sets down heavy goods first, keeping food and shells', () => {
+    const game = makeGame();
+    const bush = firstNode(game, 'berry_bush');
+    const p = addAgentPlayer(game, 1, openTileNear(game, bush.x, bush.y));
+    p.inventory = { wood: 40, shells: 10 };
+    p.hunger = 90;
+    expect(survivalReflex(game, T0, p)).toBe(true);
+    expect(p.inventory.shells).toBe(10);
+    expect(p.inventory.wood ?? 0).toBeLessThan(40);
+    expect(inventoryFitProblem(game.world, p, {})).toBeNull();
+  });
+
+  test('eats enough carried food to stop being hungry, from hunger 55', () => {
+    const game = makeGame();
+    const p = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    p.inventory = { grain: 10 };
+    p.hunger = 60;
+    expect(survivalReflex(game, T0, p)).toBe(true);
+    expect(p.hunger).toBeLessThanOrEqual(25);
+    expect(p.inventory.grain).toBeLessThan(10);
+  });
+
+  test('addWhatFits takes food and shells first and returns the rest', () => {
+    const game = makeGame();
+    const p = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    const rest = addWhatFits(game.world, p, { stone: 100, berries: 3, shells: 5 });
+    expect(p.inventory.berries).toBe(3);
+    expect(p.inventory.shells).toBe(5);
+    expect(rest.stone).toBeGreaterThan(0);
+    expect(inventoryFitProblem(game.world, p, {})).toBeNull();
+  });
+
+  test('confusing ideas and items gets a helpful error', () => {
+    const game = makeGame();
+    const p = addAgentPlayer(game, 1, { x: 30, y: 30 });
+    expect(craftProblem(game, p, 'symbolic_marking', T0)).toMatch(/is an idea/);
+  });
+});
+
+function openTileNear(game: Game, x: number, y: number) {
+  for (let r = 1; r < 10; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        const t = { x: x + dx, y: y + dy };
+        if (!blocked(game, T0, t)) return t;
+      }
+    }
+  }
+  throw new Error('no open tile');
+}

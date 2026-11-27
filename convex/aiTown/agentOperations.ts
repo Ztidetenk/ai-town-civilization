@@ -33,6 +33,9 @@ import * as embeddingsCache from '../agent/embeddingsCache';
 import * as memory from '../agent/memory';
 import { chatCompletion, getLLMConfig } from '../util/llm';
 
+// A plan agreed in conversation guides the next decisions for this long (real time).
+const AGREED_PLAN_TTL_MS = 5 * 60_000;
+
 function jsonModeEnabled() {
   if (process.env.LLM_JSON_MODE === 'false') return false;
   return ['ollama', 'openai'].includes(getLLMConfig().provider);
@@ -334,7 +337,25 @@ export const cognitionData = internalQuery({
       .filter((q) => q.eq(q.field('kind'), 'hypothesis'))
       .first();
     const agent = world.agents.find((a) => a.id === args.agentId);
+    // The plan agreed in the latest conversation, if it's still fresh and not yet acted on.
+    const lastTalk = await ctx.db
+      .query('memories')
+      .withIndex('playerId_type', (q) => q.eq('playerId', args.playerId).eq('data.type', 'conversation'))
+      .order('desc')
+      .first();
+    const planMatch = lastTalk?.description.match(/plan:\s*(.+?)\s*$/i);
+    const agreedPlan =
+      planMatch &&
+      !/^none\b/i.test(planMatch[1]) &&
+      Date.now() - lastTalk!._creationTime < AGREED_PLAN_TTL_MS &&
+      !scratchpad.some((s) => s.kind === 'success' && s._creationTime > lastTalk!._creationTime && !['talk', 'eat', 'forage'].includes(s.action))
+        ? {
+            text: planMatch[1].slice(0, 160),
+            with: lastTalk!.data.type === 'conversation' ? lastTalk!.data.playerIds : [],
+          }
+        : undefined;
     return {
+      agreedPlan,
       world,
       map,
       names: Object.fromEntries(descriptions.map((d) => [d.playerId, d.name])),
