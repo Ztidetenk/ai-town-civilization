@@ -3,12 +3,6 @@
 > **This fork adds a civilization mode:** early humans who research, build, trade, raise
 > families and grow old, from foraging to metallurgy. See [CIVILIZATION.md](./CIVILIZATION.md).
 
-[Live Demo](https://www.convex.dev/ai-town)
-
-[Join our community Discord: AI Stack Devs](https://discord.gg/PQUmTBTGmT)
-
-<img width="1454" alt="Screen Shot 2023-08-14 at 10 01 00 AM" src="https://github.com/a16z-infra/ai-town/assets/3489963/a4c91f17-23ed-47ec-8c4e-9f9a8505057d">
-
 AI Town is a virtual town where AI characters live, chat and socialize.
 
 This project is a deployable starter kit for easily building and customizing your own version of AI
