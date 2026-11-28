@@ -37,7 +37,7 @@ export default function Chronicle({ worldId, game }: { worldId: Id<'worlds'>; ga
             {events.map((e, i) => {
               const { icon, text } = describeEvent(e, names);
               const when = gameDate(clock, e.time);
-              const major = e.kind === 'breakthrough' || e.kind === 'era' || e.kind === 'born' || e.kind === 'died';
+              const major = e.kind === 'breakthrough' || e.kind === 'era' || e.kind === 'born' || e.kind === 'died' || e.kind === 'arrived';
               return (
                 <li key={e._id} className="relative animate-rise" style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
                   <span

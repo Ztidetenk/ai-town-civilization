@@ -84,6 +84,7 @@ export const civEventFields = {
     v.literal('broadcast'),
     v.literal('born'),
     v.literal('died'),
+    v.literal('arrived'),
   ),
   playerId: v.optional(playerId),
   // For births: the two parents.
@@ -280,6 +281,18 @@ export const serializedCivilization = {
   // While fast-forwarding: the game day to stop at, and the day length to return to.
   fastForwardUntilDay: v.optional(v.number()),
   fastForwardPrevDayLengthMs: v.optional(v.number()),
+  // When (engine time and game day) the current skip began, and the last finished skip,
+  // for the "while you were away" summary.
+  skipFromTime: v.optional(v.number()),
+  skipFromDay: v.optional(v.number()),
+  lastSkip: v.optional(
+    v.object({ fromTime: v.number(), toTime: v.number(), fromDay: v.number(), toDay: v.number() }),
+  ),
+  // The game day the last wanderer joined the band.
+  lastArrivalDay: v.optional(v.number()),
+  // Engine time of the last civilization tick, so the calendar can pause while the
+  // engine is stopped (servers off) instead of jumping ahead when it restarts.
+  lastTickAt: v.optional(v.number()),
 };
 
 // One row per game day in the `civHistory` table, for the history chart.
@@ -305,6 +318,11 @@ export class Civilization {
   lastSnapshotDay?: number;
   fastForwardUntilDay?: number;
   fastForwardPrevDayLengthMs?: number;
+  skipFromTime?: number;
+  skipFromDay?: number;
+  lastSkip?: { fromTime: number; toTime: number; fromDay: number; toDay: number };
+  lastArrivalDay?: number;
+  lastTickAt?: number;
 
   constructor(serialized: SerializedCivilization) {
     this.discovered = new Map();
@@ -323,6 +341,11 @@ export class Civilization {
     this.lastSnapshotDay = serialized.lastSnapshotDay;
     this.fastForwardUntilDay = serialized.fastForwardUntilDay;
     this.fastForwardPrevDayLengthMs = serialized.fastForwardPrevDayLengthMs;
+    this.skipFromTime = serialized.skipFromTime;
+    this.skipFromDay = serialized.skipFromDay;
+    this.lastSkip = serialized.lastSkip;
+    this.lastArrivalDay = serialized.lastArrivalDay;
+    this.lastTickAt = serialized.lastTickAt;
   }
 
   /** Calendar state for data/calendar.ts (founded "now" if the world predates it). */
@@ -366,6 +389,11 @@ export class Civilization {
       lastSnapshotDay: this.lastSnapshotDay,
       fastForwardUntilDay: this.fastForwardUntilDay,
       fastForwardPrevDayLengthMs: this.fastForwardPrevDayLengthMs,
+      skipFromTime: this.skipFromTime,
+      skipFromDay: this.skipFromDay,
+      lastSkip: this.lastSkip,
+      lastArrivalDay: this.lastArrivalDay,
+      lastTickAt: this.lastTickAt,
     };
   }
 }

@@ -29,8 +29,8 @@ import {
   structureReach,
 } from './civActions';
 import { ActionResult, energyFactor, inReach, knownTechs } from './civRules';
-import { tickLife } from './civFamily';
-import { SEASON_GROWTH, gameDate } from '../../data/calendar';
+import { tickLife, tickNewcomers } from './civFamily';
+import { SEASON_GROWTH, elapsedDays, gameDate } from '../../data/calendar';
 import type { Game } from './game';
 import { parseGameId } from './ids';
 import type { Player } from './player';
@@ -40,12 +40,31 @@ import { tickFastForward } from './fastForward';
 const MAX_TICK_DT = 5_000;
 
 /** Advances all civilization systems by one engine tick. */
+// A gap this long between ticks means the engine was stopped (servers off), not slow.
+export const CLOCK_GAP_MS = 2 * 60_000;
+
+/**
+ * Time doesn't pass in the world while nobody is running it: after a gap, the calendar
+ * carries on from where it stopped. (Otherwise a night with the servers off ages
+ * everyone hundreds of days at once.)
+ */
+export function pauseClockOverGaps(game: Game, now: number) {
+  const civ = game.world.civ;
+  if (civ.lastTickAt !== undefined && now - civ.lastTickAt > CLOCK_GAP_MS) {
+    const clock = civ.clock(now);
+    civ.setClock({ ...clock, anchorTime: now, anchorDay: elapsedDays(clock, civ.lastTickAt) });
+    console.log(`The engine was stopped for ${Math.round((now - civ.lastTickAt) / 60_000)} min; the calendar resumes where it paused.`);
+  }
+  civ.lastTickAt = now;
+}
+
 export function tickCivilization(game: Game, now: number) {
   const dt =
     game.lastCivTick === undefined ? 0 : Math.max(0, Math.min(MAX_TICK_DT, now - game.lastCivTick));
   game.lastCivTick = now;
   // Worlds created before the calendar existed start counting days now.
   game.world.civ.foundedAt ??= now;
+  pauseClockOverGaps(game, now);
 
   if (dt > 0) {
     // Wild plants and farms follow the seasons; wood, stone and ore don't.
@@ -68,6 +87,7 @@ export function tickCivilization(game: Game, now: number) {
     tickTask(game, now, player);
   }
   tickLife(game, now);
+  tickNewcomers(game, now);
   recordDailySnapshot(game, now);
   tickFastForward(game, now);
 }

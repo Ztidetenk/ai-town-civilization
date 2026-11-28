@@ -843,8 +843,22 @@ export function teach(
 ): ActionResult {
   const learner = findPartner(game, teacher, args.learnerId);
   if ('ok' in learner) return learner;
-  if (!isTechId(args.techId)) return fail(`"${args.techId}" isn't a known idea.`);
-  const techId = args.techId;
+  return giveLesson(game, now, teacher, learner, args.techId);
+}
+
+/**
+ * One lesson from `teacher` to `learner` (who must be together; `teach` checks they're
+ * talking, fast-forward that they're standing side by side).
+ */
+export function giveLesson(
+  game: Game,
+  now: number,
+  teacher: Player,
+  learner: Player,
+  techIdArg: string,
+): ActionResult {
+  if (!isTechId(techIdArg)) return fail(`"${techIdArg}" isn't a known idea.`);
+  const techId = techIdArg;
   if (!knows(game.world, teacher, techId)) return fail(`You can't teach ${techName(techId)}; you don't understand it yourself.`);
   if (knows(game.world, learner, techId)) return fail(`Your partner already understands ${techName(techId)}.`);
   const missing = missingPrerequisites(techId, knownTechs(game.world, learner));
@@ -1169,6 +1183,14 @@ export function giveItems(
 // Passive learning
 // ---------------------------------------------------------------------------
 
+/** The easiest idea `teacher` understands that `learner` doesn't yet but is ready for. */
+export function easiestToTeach(game: Game, teacher: Player, learner: Player): TechId | undefined {
+  const learnerKnows = knownTechs(game.world, learner);
+  return [...knownTechs(game.world, teacher)]
+    .filter((t) => !learnerKnows.has(t) && missingPrerequisites(t, learnerKnows).length === 0)
+    .sort((x, y) => TECHS[x].requiredCognitiveProgress - TECHS[y].requiredCognitiveProgress)[0];
+}
+
 /**
  * A long conversation passes some understanding of one idea each way, even if nobody
  * tagged a lesson: each person picks up the easiest idea the other knows that they're
@@ -1184,10 +1206,7 @@ export function passiveLearning(game: Game, now: number, conversation: Conversat
     [a, b],
     [b, a],
   ] as const) {
-    const learnerKnows = knownTechs(game.world, learner);
-    const candidate = [...knownTechs(game.world, teacher)]
-      .filter((t) => !learnerKnows.has(t) && missingPrerequisites(t, learnerKnows).length === 0)
-      .sort((x, y) => TECHS[x].requiredCognitiveProgress - TECHS[y].requiredCognitiveProgress)[0];
+    const candidate = easiestToTeach(game, teacher, learner);
     if (!candidate) continue;
     const tech = TECHS[candidate];
     const points =

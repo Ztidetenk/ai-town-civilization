@@ -133,7 +133,14 @@ export type CognitionContext = {
   goal?: FrontierTech | { id: TechId; name: string; known: true };
   frontier: FrontierTech[];
   entities: Entity[];
-  people: Array<{ id: string; name: string; distance: number; free: boolean; canTeachYou: string[]; couldLearn: string[] }>;
+  people: Array<{
+    id: string;
+    name: string;
+    distance: number;
+    free: boolean;
+    canTeachYou: string[];
+    couldLearn: string[];
+  }>;
   craftable: string[];
   /** The nearest market's offers, if there's one within reach of a walk. */
   market?: { id: string; x: number; y: number; distance: number; offers: string[] };
@@ -176,11 +183,16 @@ function frontierEntry(techId: TechId, player: Player): FrontierTech {
 }
 
 /** Items the agent is short of for its goal and frontier, most urgent first. */
-function neededItems(goal: TechId | undefined, frontier: FrontierTech[], player: Player): Set<ItemId> {
+function neededItems(
+  goal: TechId | undefined,
+  frontier: FrontierTech[],
+  player: Player,
+): Set<ItemId> {
   const needed = new Set<ItemId>();
   const techs = [goal, ...frontier.map((f) => f.id)].filter((t): t is TechId => !!t);
   for (const t of techs) {
-    for (const { item } of missingItems(player.inventory, TECHS[t].requiredResources)) needed.add(item);
+    for (const { item } of missingItems(player.inventory, TECHS[t].requiredResources))
+      needed.add(item);
   }
   return needed;
 }
@@ -205,7 +217,8 @@ export function reservedItems(
       const recipe = RECIPE_IDS.map((r) => RECIPES[r]).find((r) => r.output.item === item);
       if (!recipe) continue;
       const batches = Math.ceil(missing / recipe.output.quantity);
-      for (const [input, n] of Object.entries(recipe.inputs) as Array<[ItemId, number]>) keep(input, n * batches);
+      for (const [input, n] of Object.entries(recipe.inputs) as Array<[ItemId, number]>)
+        keep(input, n * batches);
     }
   }
   return reserved;
@@ -256,7 +269,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
   if (goalId) {
     goal = known.has(goalId)
       ? { id: goalId, name: TECHS[goalId].name, known: true }
-      : frontier.find((f) => f.id === goalId) ?? frontierEntry(goalId, player);
+      : (frontier.find((f) => f.id === goalId) ?? frontierEntry(goalId, player));
     ids.add(goalId);
   }
 
@@ -269,13 +282,18 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
   const campfires = [...world.structures.values()].filter((s) => s.type === 'campfire');
   const hourMs = dayLength(world.civ.clock(now)) / 24;
   const sighting = (id: string, p: { x: number; y: number }) => {
-    if (!remembered || distance(player.position, p) <= PERCEPTION_RADIUS) return { visible: true as const };
+    if (!remembered || distance(player.position, p) <= PERCEPTION_RADIUS)
+      return { visible: true as const };
     const k = remembered.get(id);
     if (!k) return undefined;
     const hours = Math.max(0, Math.round((now - k.seenAt) / hourMs));
-    return { visible: false as const, note: `as last seen ${hours === 0 ? 'just now' : `${hours}h ago`}: ${k.state}` };
+    return {
+      visible: false as const,
+      note: `as last seen ${hours === 0 ? 'just now' : `${hours}h ago`}: ${k.state}`,
+    };
   };
-  const areaFor = (p: { x: number; y: number }) => areaOf(p, raw.map.width, raw.map.height, campfires);
+  const areaFor = (p: { x: number; y: number }) =>
+    areaOf(p, raw.map.width, raw.map.height, campfires);
   for (const node of world.resourceNodes.values()) {
     const def = RESOURCE_TYPES[node.type];
     const workable = canGatherResource(node.type, known);
@@ -291,9 +309,7 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       distance: distance(player.position, node),
       note: `${seen.visible ? `${node.available} ${ITEMS[def.yields].name.toLowerCase()} left` : seen.note}${
         workable ? '' : ', you lack the know-how'
-      }${
-        def.requiresTool ? ', needs a pick' : ''
-      }${
+      }${def.requiresTool ? ', needs a pick' : ''}${
         (player.inventory[def.yields] ?? 0) >= PLENTY
           ? `; you already carry ${player.inventory[def.yields]}, which is plenty`
           : ''
@@ -307,7 +323,9 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
     const seen = sighting(s.id, s);
     if (!seen) continue;
     const resting = def.restEnergy
-      ? [...world.players.values()].find((p) => p.task?.kind === 'rest' && p.task.structureId === s.id)
+      ? [...world.players.values()].find(
+          (p) => p.task?.kind === 'rest' && p.task.structureId === s.id,
+        )
       : undefined;
     const current =
       s.type === 'campfire'
@@ -315,16 +333,16 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
           ? `burning for ${Math.max(0, Math.round(((s.fuelUntil ?? now) - now) / 60_000))} more min`
           : 'burnt out; add wood to relight'
         : def.restEnergy
-        ? resting
-          ? `occupied by ${raw.names[resting.id] ?? 'someone'}`
-          : 'free; rest here to recover energy'
-        : def.holdsMarks
-        ? `${s.markCount ?? 0} messages carved; read them by walking up to it`
-        : def.produces
-        ? `${Math.floor(s.stock ?? 0)} ${ITEMS[def.produces.item].name.toLowerCase()} ready`
-        : def.storageWeight
-        ? `${def.foodOnly ? 'shared food store, ' : ''}holds: ${describeStorage(s.contents ?? {})}`
-        : '';
+          ? resting
+            ? `occupied by ${raw.names[resting.id] ?? 'someone'}`
+            : 'free; rest here to recover energy'
+          : def.holdsMarks
+            ? `${s.markCount ?? 0} messages carved; read them by walking up to it`
+            : def.produces
+              ? `${Math.floor(s.stock ?? 0)} ${ITEMS[def.produces.item].name.toLowerCase()} ready`
+              : def.storageWeight
+                ? `${def.foodOnly ? 'shared food store, ' : ''}holds: ${describeStorage(s.contents ?? {})}`
+                : '';
     candidates.push({
       id: s.id,
       kind: `structure:${s.type}`,
@@ -358,7 +376,8 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
 
   // --- People: who's free, and what knowledge could flow either way.
   const busy = new Set<string>();
-  for (const c of world.conversations.values()) for (const id of c.participants.keys()) busy.add(id);
+  for (const c of world.conversations.values())
+    for (const id of c.participants.keys()) busy.add(id);
   const people = [...world.players.values()]
     .filter((p) => p.id !== player.id)
     .map((p) => {
@@ -394,13 +413,17 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
 
   const view = placementView(world, raw.map);
   const buildable = STRUCTURE_TYPE_IDS.filter(
-    (s) => canBuildStructure(s, known) && missingItems(player.inventory, STRUCTURES[s].cost).length === 0,
+    (s) =>
+      canBuildStructure(s, known) &&
+      missingItems(player.inventory, STRUCTURES[s].cost).length === 0,
   ).map((s) => ({ type: s, name: STRUCTURES[s].name, site: suggestSite(view, s, player) }));
   buildable.forEach((b) => ids.add(b.type));
 
   const stone = known.has('symbolic_marking')
     ? [...world.structures.values()]
-        .filter((s) => STRUCTURES[s.type].holdsMarks && distance(player.position, s) <= PERCEPTION_RADIUS)
+        .filter(
+          (s) => STRUCTURES[s.type].holdsMarks && distance(player.position, s) <= PERCEPTION_RADIUS,
+        )
         .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0]
     : undefined;
   if (stone) ids.add(stone.id);
@@ -476,21 +499,29 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
 }
 
 /** Failure messages that appear at least twice in the recent scratchpad. */
-export function repeatedFailures(scratchpad: Array<{ kind: string; action: string; text: string }>) {
+export function repeatedFailures(
+  scratchpad: Array<{ kind: string; action: string; text: string }>,
+) {
   const counts = new Map<string, number>();
   for (const s of scratchpad) {
     if (s.kind !== 'failure') continue;
     const key = `${s.action}: ${s.text}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return [...counts.entries()].filter(([, n]) => n >= 2).map(([k]) => k).slice(0, 3);
+  return [...counts.entries()]
+    .filter(([, n]) => n >= 2)
+    .map(([k]) => k)
+    .slice(0, 3);
 }
 
 function describeStorage(inventory: Record<string, number>) {
   const entries = Object.entries(inventory).filter(([, q]) => q > 0);
   if (entries.length === 0) return 'nothing';
   return entries
-    .map(([item, q]) => `${q} ${(ITEMS as Record<string, { name: string }>)[item]?.name.toLowerCase() ?? item}`)
+    .map(
+      ([item, q]) =>
+        `${q} ${(ITEMS as Record<string, { name: string }>)[item]?.name.toLowerCase() ?? item}`,
+    )
     .join(', ');
 }
 
@@ -508,7 +539,11 @@ function placementView(world: World, map: WorldMap): PlacementView {
 }
 
 /** The closest valid build site within a few tiles, so the model doesn't guess coordinates. */
-export function suggestSite(view: PlacementView, type: (typeof STRUCTURE_TYPE_IDS)[number], player: Player) {
+export function suggestSite(
+  view: PlacementView,
+  type: (typeof STRUCTURE_TYPE_IDS)[number],
+  player: Player,
+) {
   const cx = Math.round(player.position.x);
   const cy = Math.round(player.position.y);
   for (let r = 1; r <= 6; r++) {
@@ -528,12 +563,16 @@ export function suggestSite(view: PlacementView, type: (typeof STRUCTURE_TYPE_ID
 export function townBottlenecks(world: World, player: Player, now: number): string[] {
   const out: string[] = [];
   if (player.hunger >= 60 || player.energy <= 30) {
-    out.push(`Your own body comes first: hunger ${Math.round(player.hunger)}/100, energy ${Math.round(player.energy)}/100.`);
+    out.push(
+      `Your own body comes first: hunger ${Math.round(player.hunger)}/100, energy ${Math.round(player.energy)}/100.`,
+    );
   }
   const discovered = world.civ.discovered;
   if (!discovered.has('fire')) {
     out.push('Nobody can make fire yet, so all food is raw and gives little energy.');
-  } else if (![...world.structures.values()].some((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now)) {
+  } else if (
+    ![...world.structures.values()].some((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now)
+  ) {
     out.push('No campfire is burning, so nobody can cook.');
   }
   // Knowledge held by a single person is fragile and slows everyone else down.
@@ -541,9 +580,16 @@ export function townBottlenecks(world: World, player: Player, now: number): stri
   for (const p of world.players.values()) {
     for (const t of knownTechs(world, p)) holders.set(t, (holders.get(t) ?? 0) + 1);
   }
-  const fragile = [...holders.entries()].filter(([, n]) => n === 1 && world.players.size > 2).map(([t]) => t);
+  const fragile = [...holders.entries()]
+    .filter(([, n]) => n === 1 && world.players.size > 2)
+    .map(([t]) => t);
   if (fragile.length > 0) {
-    out.push(`Only one person knows ${fragile.slice(0, 3).map((t) => TECHS[t].name).join(', ')}; teaching spreads it.`);
+    out.push(
+      `Only one person knows ${fragile
+        .slice(0, 3)
+        .map((t) => TECHS[t].name)
+        .join(', ')}; teaching spreads it.`,
+    );
   }
   const date = gameDate(world.civ.clock(now), now);
   if (date.season === 'Winter' || (date.season === 'Autumn' && date.dayOfSeason >= 5)) {
@@ -553,7 +599,9 @@ export function townBottlenecks(world: World, player: Player, now: number): stri
         : `Winter starts in ${8 - date.dayOfSeason} days and wild food will barely regrow: gather and store food now.`,
     );
   }
-  const hasFire = [...world.structures.values()].some((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now);
+  const hasFire = [...world.structures.values()].some(
+    (s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now,
+  );
   if (hasFire && world.players.size < MAX_POPULATION && out.length < 3) {
     out.push(
       `The band can grow: two well-fed, rested people who talk together near a burning campfire may start a family (up to ${MAX_POPULATION} people).`,
@@ -563,8 +611,11 @@ export function townBottlenecks(world: World, player: Player, now: number): stri
     const era = world.civ.era;
     const next = ERA_IDS[eraIndex(era) + 1];
     if (next) {
-      const gate = (Object.keys(TECHS) as TechId[]).find((t) => TECHS[t].era === next && !discovered.has(t));
-      if (gate) out.push(`The next era (${ERAS[next].name}) begins with ideas like ${TECHS[gate].name}.`);
+      const gate = (Object.keys(TECHS) as TechId[]).find(
+        (t) => TECHS[t].era === next && !discovered.has(t),
+      );
+      if (gate)
+        out.push(`The next era (${ERAS[next].name}) begins with ideas like ${TECHS[gate].name}.`);
     }
   }
   return out.slice(0, 3);
@@ -615,8 +666,8 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
       ctx.stage === 'elder'
         ? ' As an elder, your lessons stick far better: teaching is your greatest gift.'
         : ctx.stage === 'child'
-        ? ' As a child, learn from the adults around you.'
-        : ''
+          ? ' As a child, learn from the adults around you.'
+          : ''
     }`,
     `Money: ${ctx.shells} shells; your goods are worth about ${ctx.goodsWorth} shells.`,
     `Position (${ctx.position.x}, ${ctx.position.y}). Energy ${ctx.energy}/${MAX_ENERGY}, hunger ${ctx.hunger}/100${ctx.wellFed ? ', well fed (thinking faster)' : ''}.`,
@@ -640,9 +691,13 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
   if (ctx.dayPlan) {
     lines.push('', `## Your plan for today: ${ctx.dayPlan.summary}`);
     for (const b of ctx.dayPlan.blocks) {
-      lines.push(`- ${b.from}:00-${b.to}:00 ${b.activity}${b === ctx.dayPlan.current ? '   <- now' : ''}`);
+      lines.push(
+        `- ${b.from}:00-${b.to}:00 ${b.activity}${b === ctx.dayPlan.current ? '   <- now' : ''}`,
+      );
     }
-    lines.push(`Do the step that moves the current block forward, unless survival or something new demands otherwise.`);
+    lines.push(
+      `Do the step that moves the current block forward, unless survival or something new demands otherwise.`,
+    );
   }
   if (ctx.agreedPlan) {
     lines.push(
@@ -661,7 +716,9 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     );
   }
   lines.push('', `## Town bottlenecks`);
-  lines.push(...(ctx.bottlenecks.length > 0 ? ctx.bottlenecks.map((b) => `- ${b}`) : ['- None obvious.']));
+  lines.push(
+    ...(ctx.bottlenecks.length > 0 ? ctx.bottlenecks.map((b) => `- ${b}`) : ['- None obvious.']),
+  );
 
   lines.push('', `## Ideas you could research next (id: name, progress, insight)`);
   if (ctx.frontier.length === 0) lines.push('- None: learn prerequisites from others first.');
@@ -670,7 +727,9 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
       `- ${f.id}: ${f.name}, ${f.progress}/${f.required}${f.missing ? `; prototype still needs ${f.missing}` : '; prototype materials in hand'}. ${f.insight}`,
     );
   }
-  lines.push(`Each "research" action adds about 15 points (more when well fed); when the points are full and you carry the prototype materials, the breakthrough happens.`);
+  lines.push(
+    `Each "research" action adds about 15 points (more when well fed); when the points are full and you carry the prototype materials, the breakthrough happens.`,
+  );
 
   lines.push('', `## Nearby (id, what, where, distance, status)`);
   if (ctx.entities.length === 0) lines.push('- Nothing nearby.');
@@ -689,7 +748,9 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
         ? 'knows everything you know (nothing to teach either way; talk only to plan work)'
         : '',
     ].filter(Boolean);
-    lines.push(`- ${p.id}: ${p.name}, ${p.distance} away, ${p.free ? 'free to talk' : 'busy talking'}${flows.length ? `; ${flows.join('; ')}` : ''}`);
+    lines.push(
+      `- ${p.id}: ${p.name}, ${p.distance} away, ${p.free ? 'free to talk' : 'busy talking'}${flows.length ? `; ${flows.join('; ')}` : ''}`,
+    );
   }
 
   lines.push('', `## You could do right now`);
@@ -703,14 +764,20 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
     `- Build: ${
       ctx.buildable.length > 0
         ? ctx.buildable
-            .map((b) => `${b.type}${b.site ? ` (open site at ${b.site.x}, ${b.site.y})` : ' (no open site nearby)'}`)
+            .map(
+              (b) =>
+                `${b.type}${b.site ? ` (open site at ${b.site.x}, ${b.site.y})` : ' (no open site nearby)'}`,
+            )
             .join(', ')
         : 'nothing yet'
     }`,
   );
 
   if (ctx.market) {
-    lines.push('', `## Market ${ctx.market.id} at (${ctx.market.x}, ${ctx.market.y}), ${ctx.market.distance} away`);
+    lines.push(
+      '',
+      `## Market ${ctx.market.id} at (${ctx.market.x}, ${ctx.market.y}), ${ctx.market.distance} away`,
+    );
     if (ctx.market.offers.length === 0) lines.push('- Nothing for sale yet.');
     for (const o of ctx.market.offers) lines.push(`- ${o}`);
     lines.push(
@@ -719,7 +786,10 @@ export function buildCognitionMessages(ctx: CognitionContext, memories: string[]
   }
 
   if (ctx.scratchpad.length > 0) {
-    lines.push('', `## What happened recently (newest first; learn from failures, don't repeat them)`);
+    lines.push(
+      '',
+      `## What happened recently (newest first; learn from failures, don't repeat them)`,
+    );
     for (const s of ctx.scratchpad) lines.push(`- [${s.kind}] ${s.action}: ${s.text}`);
   }
   if (ctx.repeatedFailures.length > 0) {
@@ -756,7 +826,12 @@ const int = z.coerce.number().int();
 export const thinkActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('gather'), targetId: id, quantity: int.min(1).max(10).optional() }),
   z.object({ kind: z.literal('craft'), recipeId: id }),
-  z.object({ kind: z.literal('build'), structureType: id, x: int.min(0).max(1000), y: int.min(0).max(1000) }),
+  z.object({
+    kind: z.literal('build'),
+    structureType: id,
+    x: int.min(0).max(1000),
+    y: int.min(0).max(1000),
+  }),
   z.object({ kind: z.literal('research'), techId: id }),
   z.object({ kind: z.literal('eat'), itemId: id, quantity: int.min(1).max(5).optional() }),
   z.object({ kind: z.literal('tendFire'), structureId: id }),
@@ -820,12 +895,12 @@ export function extractJsonObject(text: string): unknown {
  * loose spelling ("stone-axe") where an id belongs. Map those onto real ids so a turn
  * isn't wasted; anything unrecognised is passed through for the engine to reject.
  */
-export function normalizeId(
-  value: string,
-  table: Record<string, { name: string }>,
-): string {
+export function normalizeId(value: string, table: Record<string, { name: string }>): string {
   if (value in table) return value;
-  const slug = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const slug = value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
   if (slug in table) return slug;
   const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   const target = plain(value);
@@ -856,7 +931,10 @@ export function parseDecision(
   try {
     json = extractJsonObject(text);
   } catch (e: any) {
-    return { ok: false, reason: `Your reply wasn't valid JSON (${e.message}). Reply with exactly one JSON object.` };
+    return {
+      ok: false,
+      reason: `Your reply wasn't valid JSON (${e.message}). Reply with exactly one JSON object.`,
+    };
   }
   json = repairDecision(json);
   // Be forgiving of a common slip: the action's fields at the top level.
@@ -929,13 +1007,21 @@ export function researchConversationPrompt(
 ): string[] {
   const mine = new Set([...(self.knownTech ?? []), ...publicKnowledge].filter(isTechId));
   const theirs = new Set([...(other.knownTech ?? []), ...publicKnowledge].filter(isTechId));
-  const canTeach = [...mine].filter((t) => !theirs.has(t) && missingPrerequisites(t, theirs).length === 0);
-  const canLearn = [...theirs].filter((t) => !mine.has(t) && missingPrerequisites(t, mine).length === 0);
+  const canTeach = [...mine].filter(
+    (t) => !theirs.has(t) && missingPrerequisites(t, theirs).length === 0,
+  );
+  const canLearn = [...theirs].filter(
+    (t) => !mine.has(t) && missingPrerequisites(t, mine).length === 0,
+  );
   const sharedFrontier = adjacentTechs(mine).filter((t) => adjacentTechs(theirs).includes(t));
   if (goalTechId && isTechId(goalTechId)) {
     sharedFrontier.sort((a, b) => (a === goalTechId ? -1 : b === goalTechId ? 1 : 0));
   }
-  const fmt = (ts: TechId[]) => ts.slice(0, 3).map((t) => `${TECHS[t].name} (${t})`).join(', ');
+  const fmt = (ts: TechId[]) =>
+    ts
+      .slice(0, 3)
+      .map((t) => `${TECHS[t].name} (${t})`)
+      .join(', ');
   const lines = [
     `You are a brilliant early human. Use this conversation to make progress: share what you know, learn what they know, and reason through problems together. Talk naturally and concretely about cause and effect.`,
   ];
@@ -956,14 +1042,22 @@ export function researchConversationPrompt(
     .sort((a, b) => eraIndex(TECHS[b].era) - eraIndex(TECHS[a].era))
     .slice(0, 2);
   if (nextIdeas.length > 0) {
-    lines.push(`Open problems you could raise: ${nextIdeas.map((t) => `${TECHS[t].name} (${TECHS[t].insight})`).join('; ')}.`);
+    lines.push(
+      `Open problems you could raise: ${nextIdeas.map((t) => `${TECHS[t].name} (${TECHS[t].insight})`).join('; ')}.`,
+    );
   }
   if (canTeach.length > 0) lines.push(`You could teach ${other.name}: ${fmt(canTeach)}.`);
-  if (canLearn.length > 0) lines.push(`${other.name} understands things you don't: ${fmt(canLearn)}; ask them to explain.`);
-  if (sharedFrontier.length > 0) lines.push(`Ideas you could work out together: ${fmt(sharedFrontier)}.`);
+  if (canLearn.length > 0)
+    lines.push(
+      `${other.name} understands things you don't: ${fmt(canLearn)}; ask them to explain.`,
+    );
+  if (sharedFrontier.length > 0)
+    lines.push(`Ideas you could work out together: ${fmt(sharedFrontier)}.`);
   const goods = Object.entries(self.inventory ?? {}).filter(([, q]) => q > 0);
   // Fair prices for whatever either of you carries, so trades are sensible.
-  const tradeable = [...new Set([...Object.keys(self.inventory ?? {}), ...Object.keys(other.inventory ?? {})])]
+  const tradeable = [
+    ...new Set([...Object.keys(self.inventory ?? {}), ...Object.keys(other.inventory ?? {})]),
+  ]
     .filter((i): i is ItemId => i !== 'shells' && isItemId(i))
     .slice(0, 8);
   if (tradeable.length > 0) {
@@ -1004,13 +1098,16 @@ export function researchConversationPrompt(
  * The suggested next step, made weight-aware: a gather with no room left to carry even one
  * more becomes "set down what you don't need" instead, so a full pack never loops.
  */
-export function suggestNextStep(args: Parameters<typeof suggestNextStepRaw>[0]): CognitionContext['suggestion'] {
+export function suggestNextStep(
+  args: Parameters<typeof suggestNextStepRaw>[0],
+): CognitionContext['suggestion'] {
   const suggestion = suggestNextStepRaw(args);
   if (suggestion?.action.kind !== 'gather') return suggestion;
   const targetId = suggestion.action.targetId;
   const node = [...args.world.resourceNodes.values()].find((n) => n.id === targetId);
   const item = node ? RESOURCE_TYPES[node.type].yields : undefined;
-  if (!item || inventoryFitProblem(args.world, args.player, { [item]: 1 }) === null) return suggestion;
+  if (!item || inventoryFitProblem(args.world, args.player, { [item]: 1 }) === null)
+    return suggestion;
   return lightenSuggestion(args, item, suggestion.action.quantity ?? 5) ?? suggestion;
 }
 
@@ -1049,7 +1146,8 @@ export function lightenSuggestion(
   const { world, player } = args;
   const reserved = reservedItems(args.goalId, args.frontier, player);
   const capacity = carryCapacity(world, player);
-  const room = inventoryWeight(player.inventory) + ITEMS[item].weight * Math.max(1, quantity) - capacity;
+  const room =
+    inventoryWeight(player.inventory) + ITEMS[item].weight * Math.max(1, quantity) - capacity;
   const options = (Object.entries(player.inventory) as Array<[ItemId, number]>)
     .filter(([i, q]) => isItemId(i) && q > 0 && i !== item && i !== 'shells')
     .map(([i, q]) => {
@@ -1086,8 +1184,20 @@ function suggestNextStepRaw(args: {
   planBlock?: PlanBlock;
   noTalk?: boolean;
 }): CognitionContext['suggestion'] {
-  const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids, agreedPlan } =
-    args;
+  const {
+    world,
+    player,
+    known,
+    goalId,
+    frontier,
+    people,
+    craftable,
+    buildable,
+    now,
+    today,
+    ids,
+    agreedPlan,
+  } = args;
 
   // 1. Eat the most nourishing food carried when getting hungry.
   if (player.hunger >= 50 || player.energy <= 35) {
@@ -1095,7 +1205,10 @@ function suggestNextStepRaw(args: {
       .filter((i) => (player.inventory[i] ?? 0) > 0 && ITEMS[i]?.food)
       .sort((a, b) => ITEMS[b].food!.energy - ITEMS[a].food!.energy)[0];
     if (food) {
-      return { action: { kind: 'eat', itemId: food }, why: 'you are getting hungry and carry food.' };
+      return {
+        action: { kind: 'eat', itemId: food },
+        why: 'you are getting hungry and carry food.',
+      };
     }
   }
 
@@ -1111,19 +1224,24 @@ function suggestNextStepRaw(args: {
     }
   }
 
-  // 1b'. Exhausted but fed: lie down on a free sleeping mat if there's one close by.
-  if (player.energy <= 30 && player.hunger < 45) {
+  // 1b'. Tired but fed: lie down on a free sleeping mat if there's one close by.
+  if (player.energy <= REST_ENERGY && player.hunger < 45) {
     const mat = [...world.structures.values()]
       .filter(
         (s) =>
           STRUCTURES[s.type].restEnergy &&
-          distance(s, player.position) <= 20 &&
-          ![...world.players.values()].some((p) => p.task?.kind === 'rest' && p.task.structureId === s.id),
+          distance(s, player.position) <= REST_RANGE &&
+          ![...world.players.values()].some(
+            (p) => p.task?.kind === 'rest' && p.task.structureId === s.id,
+          ),
       )
       .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
     if (mat) {
       ids.add(mat.id);
-      return { action: { kind: 'rest', structureId: mat.id }, why: 'you are worn out; a rest on the sleeping mat restores energy fast.' };
+      return {
+        action: { kind: 'rest', structureId: mat.id },
+        why: 'you are worn out; a rest on the sleeping mat restores energy fast.',
+      };
     }
   }
 
@@ -1156,8 +1274,11 @@ function suggestNextStepRaw(args: {
   // people talk in circles and never act on what they said.
   const agent = [...world.agents.values()].find((a) => a.playerId === player.id);
   const talkedRecently =
-    !!agreedPlan || (agent?.lastConversation !== undefined && now < agent.lastConversation + TALK_REST_MS);
-  const teacher = talkedRecently ? undefined : people.find((p) => p.free && p.canTeachYou.length > 0);
+    !!agreedPlan ||
+    (agent?.lastConversation !== undefined && now < agent.lastConversation + TALK_REST_MS);
+  const teacher = talkedRecently
+    ? undefined
+    : people.find((p) => p.free && p.canTeachYou.length > 0);
   if (teacher) {
     return {
       action: { kind: 'talk', playerId: teacher.id },
@@ -1172,6 +1293,10 @@ function suggestNextStepRaw(args: {
     };
   }
 
+  // 4b. Make camp: keep food on the rack, carve news, build what's already in hand.
+  const camp = campSuggestion(args, false);
+  if (camp) return camp;
+
   const candidates = [goalId, ...frontier.map((f) => f.id)].filter(
     (t, i, all): t is TechId =>
       !!t && !known.has(t) && all.indexOf(t) === i && missingPrerequisites(t, known).length === 0,
@@ -1184,7 +1309,11 @@ function suggestNextStepRaw(args: {
     const missing = missingItems(player.inventory, tech.requiredResources);
     const theoryDone = progress >= tech.requiredCognitiveProgress;
     // 2. Keep reasoning toward the idea; prove it once the prototype materials are in hand.
-    if (offCooldown && player.energy >= RESEARCH_ENERGY_COST && (!theoryDone || missing.length === 0)) {
+    if (
+      offCooldown &&
+      player.energy >= RESEARCH_ENERGY_COST &&
+      (!theoryDone || missing.length === 0)
+    ) {
       return {
         action: { kind: 'research', techId: t },
         why: theoryDone
@@ -1195,10 +1324,19 @@ function suggestNextStepRaw(args: {
     // 3. Fetch a missing prototype material from the nearest workable source, or make it
     // if it's something crafted (rope from fiber, say).
     for (const { item, missing: short } of missing) {
-      const fetched = fetchOrMake(args, item, short, `${tech.name} needs ${ITEMS[item].name.toLowerCase()} for its prototype`);
+      const fetched = fetchOrMake(
+        args,
+        item,
+        short,
+        `${tech.name} needs ${ITEMS[item].name.toLowerCase()} for its prototype`,
+      );
       if (fetched) return fetched;
     }
   }
+  // 4c. Nothing to research: fetch what the camp's missing objects take.
+  const campWork = campSuggestion(args, true);
+  if (campWork) return campWork;
+
   // 4. Use what has been unlocked.
   const build = buildable.find((b) => b.site);
   if (build) {
@@ -1209,7 +1347,10 @@ function suggestNextStepRaw(args: {
   }
   if (craftable.length > 0) {
     const recipe = RECIPES[craftable[0] as keyof typeof RECIPES];
-    return { action: { kind: 'craft', recipeId: craftable[0] }, why: `you have everything to ${recipe.name.toLowerCase()}.` };
+    return {
+      action: { kind: 'craft', recipeId: craftable[0] },
+      why: `you have everything to ${recipe.name.toLowerCase()}.`,
+    };
   }
   return undefined;
 }
@@ -1233,11 +1374,16 @@ function fetchOrMake(
       why: `${reason}; the nearest is at (${node.x}, ${node.y}).`,
     };
   }
-  const recipeId = RECIPE_IDS.find((r) => RECIPES[r].output.item === item && canUseRecipe(r, known));
+  const recipeId = RECIPE_IDS.find(
+    (r) => RECIPES[r].output.item === item && canUseRecipe(r, known),
+  );
   if (!recipeId) return undefined;
   const recipe = RECIPES[recipeId];
   if (craftable.includes(recipeId)) {
-    return { action: { kind: 'craft', recipeId }, why: `${reason}; you can ${recipe.name.toLowerCase()} now.` };
+    return {
+      action: { kind: 'craft', recipeId },
+      why: `${reason}; you can ${recipe.name.toLowerCase()} now.`,
+    };
   }
   for (const { item: input, missing } of missingItems(player.inventory, recipe.inputs)) {
     const source = nearestSource(world, player, known, input);
@@ -1247,6 +1393,124 @@ function fetchOrMake(
         action: { kind: 'gather', targetId: source.id, quantity: Math.min(5, missing + 1) },
         why: `${reason}; to ${recipe.name.toLowerCase()} you need ${ITEMS[input].name.toLowerCase()}, the nearest at (${source.x}, ${source.y}).`,
       };
+    }
+  }
+  return undefined;
+}
+
+// Rest on a mat once energy is this low, if one is free within REST_RANGE tiles.
+const REST_ENERGY = 40;
+const REST_RANGE = 30;
+// Camp objects worth having one of, in the order they're worth building.
+const CAMP_OBJECTS = ['sleeping_mat', 'drying_rack', 'message_stone'] as const;
+// Food carried beyond this is better kept on a drying rack nearby.
+const CARRY_FOOD = 3;
+const RACK_RANGE = 15;
+const MARK_RANGE = 15;
+
+/**
+ * Use the camp's interactive objects: build the first of each kind (fetching what it
+ * takes), keep spare food on the drying rack, and carve news of a discovery on the
+ * message stone so others learn of it.
+ */
+function campSuggestion(
+  args: {
+    world: World;
+    player: Player;
+    known: Set<TechId>;
+    craftable: string[];
+    buildable: CognitionContext['buildable'];
+    ids: Set<string>;
+    goalId?: TechId;
+    frontier: FrontierTech[];
+  },
+  /** Also fetch materials for missing objects (otherwise only build from what's carried). */
+  fetch: boolean,
+): CognitionContext['suggestion'] {
+  const { world, player, known, buildable, ids } = args;
+  const structures = [...world.structures.values()];
+
+  // Keep spare food on a nearby rack.
+  const rack = structures
+    .filter((s) => STRUCTURES[s.type].foodOnly && distance(s, player.position) <= RACK_RANGE)
+    .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
+  if (rack) {
+    const stored = Object.entries(rack.contents ?? {}).reduce(
+      (w, [i, q]) => w + (isItemId(i) ? ITEMS[i].weight * q : 0),
+      0,
+    );
+    const room = (STRUCTURES[rack.type].storageWeight ?? 0) - stored;
+    const spare = (Object.entries(player.inventory) as Array<[ItemId, number]>)
+      .filter(([i, q]) => isItemId(i) && ITEMS[i].food && q > 0)
+      .map(([i, q]) => ({ item: i, extra: q - CARRY_FOOD }))
+      .find((f) => f.extra > 0);
+    if (spare) {
+      const quantity = Math.min(
+        spare.extra,
+        Math.floor(room / Math.max(0.1, ITEMS[spare.item].weight)),
+      );
+      if (quantity > 0) {
+        ids.add(rack.id);
+        return {
+          action: {
+            kind: 'store',
+            structureId: rack.id,
+            direction: 'deposit',
+            itemId: spare.item,
+            quantity,
+          },
+          why: `you carry more ${ITEMS[spare.item].name.toLowerCase()} than you need; the drying rack keeps it for everyone (and for you when you're hungry).`,
+        };
+      }
+    }
+  }
+
+  // Tell everyone about a discovery of yours the message stone doesn't record yet.
+  const stone = structures
+    .filter((s) => STRUCTURES[s.type].holdsMarks && distance(s, player.position) <= MARK_RANGE)
+    .sort((a, b) => distance(a, player.position) - distance(b, player.position))[0];
+  if (stone && known.has('symbolic_marking')) {
+    const mine = [...world.civ.discovered.entries()]
+      .filter(([, d]) => d.by === player.id && d.at > (stone.lastMarkAt ?? 0))
+      .sort((a, b) => b[1].at - a[1].at)[0];
+    if (mine) {
+      ids.add(stone.id);
+      return {
+        action: {
+          kind: 'mark',
+          structureId: stone.id,
+          text: `I worked out ${TECHS[mine[0]].name}. Ask me and I'll show you.`,
+        },
+        why: `you worked out ${TECHS[mine[0]].name}; carve it on the message stone so everyone passing learns of it.`,
+      };
+    }
+  }
+
+  // Build the first of each camp object.
+  for (const type of CAMP_OBJECTS) {
+    if (structures.some((s) => s.type === type) || !canBuildStructure(type, known)) continue;
+    const name = STRUCTURES[type].name.toLowerCase();
+    const site = buildable.find((b) => b.type === type && b.site);
+    // Never spend what the goal needs on camp comforts.
+    const reserved = reservedItems(args.goalId, args.frontier, player);
+    const spendsReserved = (Object.entries(STRUCTURES[type].cost) as Array<[ItemId, number]>).some(
+      ([item, n]) => (player.inventory[item] ?? 0) - n < (reserved[item] ?? 0),
+    );
+    if (site && !spendsReserved) {
+      return {
+        action: { kind: 'build', structureType: type, x: site.site!.x, y: site.site!.y },
+        why: `the band has no ${name} yet, and you carry what it takes.`,
+      };
+    }
+    if (!fetch) continue;
+    for (const { item, missing } of missingItems(player.inventory, STRUCTURES[type].cost)) {
+      const fetched = fetchOrMake(
+        args,
+        item,
+        missing,
+        `the band has no ${name} yet; it takes ${ITEMS[item].name.toLowerCase()}`,
+      );
+      if (fetched) return fetched;
     }
   }
   return undefined;
@@ -1270,7 +1534,10 @@ function nearestFoodNode(world: World, player: Player, known: Set<TechId>) {
 export function mentions(text: string, ...names: string[]) {
   const t = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
   return names.some((n) => {
-    const w = n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const w = n
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
     if (!w) return false;
     if (t.includes(` ${w} `)) return true;
     const stem = w.replace(/(ves|ies|es|s|fe|f|y)$/, '');
@@ -1318,9 +1585,13 @@ export function planSuggestion(
   });
   if (recipe && CRAFT_WORDS.test(plan)) return { action: { kind: 'craft', recipeId: recipe }, why };
   if (build && BUILD_WORDS.test(plan)) {
-    return { action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y }, why };
+    return {
+      action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y },
+      why,
+    };
   }
-  if (tech && RESEARCH_WORDS.test(plan)) return { action: { kind: 'research', techId: tech.id }, why };
+  if (tech && RESEARCH_WORDS.test(plan))
+    return { action: { kind: 'research', techId: tech.id }, why };
   // Teaching or asking someone by name means talking to them.
   if (TALK_WORDS.test(plan)) {
     const person = args.people?.find((p) => p.free && mentions(plan, p.name));
@@ -1335,7 +1606,10 @@ export function planSuggestion(
     const node = nearestSource(world, player, known, item);
     if (node) {
       ids.add(node.id);
-      return { action: { kind: 'gather', targetId: node.id, quantity: Math.max(1, Math.min(10, n)) }, why };
+      return {
+        action: { kind: 'gather', targetId: node.id, quantity: Math.max(1, Math.min(10, n)) },
+        why,
+      };
     }
   }
   if (recipe) return { action: { kind: 'craft', recipeId: recipe }, why };
@@ -1359,7 +1633,9 @@ function nearestSource(world: World, player: Player, known: Set<TechId>, item: I
 // ---------------------------------------------------------------------------
 
 function litFires(world: World, now: number) {
-  return [...world.structures.values()].filter((s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now);
+  return [...world.structures.values()].filter(
+    (s) => s.type === 'campfire' && (s.fuelUntil ?? 0) > now,
+  );
 }
 
 function canStartFamily(world: World, p: Player, today: number) {
@@ -1380,15 +1656,19 @@ function familySuggestion(
   now: number,
   today: number,
 ): CognitionContext['suggestion'] {
-  if (world.players.size >= MAX_POPULATION || !canStartFamily(world, player, today)) return undefined;
+  if (world.players.size >= MAX_POPULATION || !canStartFamily(world, player, today))
+    return undefined;
   const fire = litFires(world, now).find((f) => distance(player.position, f) <= FAMILY_FIRE_RADIUS);
   if (!fire) return undefined;
   const busy = new Set<string>();
-  for (const c of world.conversations.values()) for (const id of c.participants.keys()) busy.add(id);
+  for (const c of world.conversations.values())
+    for (const id of c.participants.keys()) busy.add(id);
   if (busy.has(player.id)) return undefined;
   const partner = [...world.players.values()]
     .filter((p) => p.id !== player.id && !busy.has(p.id) && canStartFamily(world, p, today))
-    .sort((a, b) => distance(a.position, player.position) - distance(b.position, player.position))[0];
+    .sort(
+      (a, b) => distance(a.position, player.position) - distance(b.position, player.position),
+    )[0];
   if (!partner) return undefined;
   return {
     action: { kind: 'talk', playerId: partner.id },
@@ -1413,8 +1693,14 @@ function fireSuggestion(
     ids.add(cold.id);
     if ((player.inventory.wood ?? 0) > 0) {
       return distance(cold, player.position) <= STRUCTURES.campfire.useRadius
-        ? { action: { kind: 'tendFire', structureId: cold.id }, why: 'the campfire has gone out and you carry wood to relight it.' }
-        : { action: { kind: 'move', x: cold.x, y: cold.y + 1 }, why: 'the campfire has gone out; go and relight it with your wood.' };
+        ? {
+            action: { kind: 'tendFire', structureId: cold.id },
+            why: 'the campfire has gone out and you carry wood to relight it.',
+          }
+        : {
+            action: { kind: 'move', x: cold.x, y: cold.y + 1 },
+            why: 'the campfire has gone out; go and relight it with your wood.',
+          };
     }
   } else {
     const site = buildable.find((b) => b.type === 'campfire' && b.site);
@@ -1426,7 +1712,8 @@ function fireSuggestion(
     }
   }
   // Fetch whatever the fire still needs: wood to relight, or wood and stone to build.
-  const needs = cold && distance(cold, player.position) <= 15 ? { wood: 1 } : STRUCTURES.campfire.cost;
+  const needs =
+    cold && distance(cold, player.position) <= 15 ? { wood: 1 } : STRUCTURES.campfire.cost;
   for (const { item, missing } of missingItems(player.inventory, needs)) {
     const node = nearestSource(world, player, known, item);
     if (node) {
@@ -1445,19 +1732,52 @@ function fireSuggestion(
 // ---------------------------------------------------------------------------
 
 const KIND_SYNONYMS: Record<string, string> = {
-  gather: 'gather', collect: 'gather', harvest: 'gather', pick: 'gather', forage: 'gather',
-  craft: 'craft', make: 'craft', create: 'craft',
-  build: 'build', construct: 'build',
-  research: 'research', study: 'research', think: 'research', investigate: 'research', experiment: 'research',
-  eat: 'eat', consume: 'eat',
-  tendfire: 'tendFire', tend: 'tendFire', refuel: 'tendFire', feedfire: 'tendFire',
-  store: 'store', deposit: 'store',
-  talk: 'talk', speak: 'talk', chat: 'talk', converse: 'talk',
-  move: 'move', walk: 'move', go: 'move', travel: 'move',
-  wait: 'wait', idle: 'wait',
-  rest: 'rest', sleep: 'rest', liedown: 'rest', nap: 'rest',
-  mark: 'mark', carve: 'mark', inscribe: 'mark', write: 'mark',
-  drop: 'drop', discard: 'drop', throwaway: 'drop', setdown: 'drop', leave: 'drop',
+  gather: 'gather',
+  collect: 'gather',
+  harvest: 'gather',
+  pick: 'gather',
+  forage: 'gather',
+  craft: 'craft',
+  make: 'craft',
+  create: 'craft',
+  build: 'build',
+  construct: 'build',
+  research: 'research',
+  study: 'research',
+  think: 'research',
+  investigate: 'research',
+  experiment: 'research',
+  eat: 'eat',
+  consume: 'eat',
+  tendfire: 'tendFire',
+  tend: 'tendFire',
+  refuel: 'tendFire',
+  feedfire: 'tendFire',
+  store: 'store',
+  deposit: 'store',
+  talk: 'talk',
+  speak: 'talk',
+  chat: 'talk',
+  converse: 'talk',
+  move: 'move',
+  walk: 'move',
+  go: 'move',
+  travel: 'move',
+  wait: 'wait',
+  idle: 'wait',
+  rest: 'rest',
+  sleep: 'rest',
+  liedown: 'rest',
+  nap: 'rest',
+  mark: 'mark',
+  carve: 'mark',
+  inscribe: 'mark',
+  write: 'mark',
+  drop: 'drop',
+  discard: 'drop',
+  throwaway: 'drop',
+  setdown: 'drop',
+  leave: 'drop',
 };
 
 // The one id-like field each single-argument action needs.
@@ -1477,7 +1797,10 @@ const DECISION_KEYS = new Set(['thought', 'hypothesis', 'goalTechId', 'action'])
 
 function normalizeKind(kind: unknown): unknown {
   if (typeof kind !== 'string') return kind;
-  const key = kind.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const key = kind
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
   return KIND_SYNONYMS[key] ?? kind.trim();
 }
 
@@ -1493,8 +1816,13 @@ export function repairDecision(json: unknown): unknown {
   const decision = { ...(json as Record<string, unknown>) };
   let action = decision.action;
   if (typeof action === 'string') {
-    const [word, ...rest] = action.trim().split(/[\s:(),]+/).filter(Boolean);
-    const fromTop = Object.fromEntries(Object.entries(decision).filter(([k]) => !DECISION_KEYS.has(k)));
+    const [word, ...rest] = action
+      .trim()
+      .split(/[\s:(),]+/)
+      .filter(Boolean);
+    const fromTop = Object.fromEntries(
+      Object.entries(decision).filter(([k]) => !DECISION_KEYS.has(k)),
+    );
     const repaired: Record<string, unknown> = { ...fromTop, kind: normalizeKind(word) };
     const field = MAIN_FIELD[repaired.kind as string];
     if (field && repaired[field] === undefined && rest.length > 0) repaired[field] = rest.join('_');
@@ -1506,7 +1834,9 @@ export function repairDecision(json: unknown): unknown {
     if (a.kind === undefined) a.kind = a.type ?? a.name ?? a.action;
     a.kind = normalizeKind(a.kind);
     for (const k of ['type', 'name', 'action']) if (k !== 'kind') delete a[k];
-    const nested = (a.position ?? a.target ?? a.location) as { x?: unknown; y?: unknown } | undefined;
+    const nested = (a.position ?? a.target ?? a.location) as
+      | { x?: unknown; y?: unknown }
+      | undefined;
     if (nested && typeof nested === 'object' && a.x === undefined) {
       a.x = nested.x;
       a.y = nested.y;
@@ -1552,7 +1882,8 @@ function marketView(
   const offers = (market.offers ?? []).slice(0, MAX_OFFERS_IN_PROMPT).map((o) => {
     const item = isItemId(o.itemId) ? o.itemId : undefined;
     const fair = item ? itemValue(item) * o.quantity : undefined;
-    const seller = o.sellerId === player.id ? 'you (buy it to take it back)' : names[o.sellerId] ?? o.sellerId;
+    const seller =
+      o.sellerId === player.id ? 'you (buy it to take it back)' : (names[o.sellerId] ?? o.sellerId);
     return `offer ${o.id}: ${o.quantity} ${item ? ITEMS[item].name.toLowerCase() : o.itemId} for ${o.price} shells${
       fair !== undefined ? ` (fair price ~${fair})` : ''
     } from ${seller}`;
@@ -1571,13 +1902,22 @@ function marketView(
 // ---------------------------------------------------------------------------
 
 function words(text: string) {
-  return new Set(text.toLowerCase().replace(/\[\[[^\]]*\]\]/g, '').match(/[a-z']+/g) ?? []);
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/\[\[[^\]]*\]\]/g, '')
+      .match(/[a-z']+/g) ?? [],
+  );
 }
 
 /** Whether a message is mostly a sign-off ("See you at the fire pit at 1 pm!"). */
 export function isFarewell(text: string) {
   const t = text.toLowerCase();
-  if (!/\b(see you|goodbye|good bye|farewell|bye|until (then|later|tomorrow)|take care|safe travels)\b/.test(t)) {
+  if (
+    !/\b(see you|goodbye|good bye|farewell|bye|until (then|later|tomorrow)|take care|safe travels)\b/.test(
+      t,
+    )
+  ) {
     return false;
   }
   // A goodbye tacked onto real content isn't just a farewell.

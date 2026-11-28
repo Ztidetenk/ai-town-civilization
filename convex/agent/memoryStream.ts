@@ -173,6 +173,7 @@ export type CivEventLike = {
 const EVENT_IMPORTANCE: Record<string, number> = {
   died: 9,
   born: 8,
+  arrived: 7,
   era: 9,
   breakthrough: 7,
   built: 5,
@@ -206,6 +207,10 @@ export function observationFromEvent(
         event.playerId === witness ? `I was born to ${parents}.` : `${who} was born to ${parents}.`;
       break;
     }
+    case 'arrived':
+      description =
+        event.playerId === witness ? 'I joined the band from afar.' : `${who} came from afar and joined the band.`;
+      break;
     case 'breakthrough':
       description = `${who} worked out ${thing(event.techId)}.`;
       break;

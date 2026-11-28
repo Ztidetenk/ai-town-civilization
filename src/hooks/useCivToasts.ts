@@ -8,7 +8,7 @@ import { ServerGame } from './serverGame.ts';
 
 // Pops a toast for each new breakthrough, era change, lesson, or knowledge broadcast.
 // Events that already existed when the page loaded are not toasted.
-const TOASTED_KINDS = new Set<CivEventDoc['kind']>(['breakthrough', 'era', 'taught', 'broadcast', 'born', 'died']);
+const TOASTED_KINDS = new Set<CivEventDoc['kind']>(['breakthrough', 'era', 'taught', 'broadcast', 'born', 'died', 'arrived']);
 
 export function useCivToasts(worldId: Id<'worlds'> | undefined, game: ServerGame | undefined) {
   const events = useQuery(api.world.civEvents, worldId ? { worldId } : 'skip') as

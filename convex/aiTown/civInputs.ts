@@ -28,6 +28,11 @@ import { movePlayer } from './movement';
 import { Conversation } from './conversation';
 import { DAY_LENGTH_OPTIONS_MIN, retime } from '../../data/calendar';
 import { startFastForward, stopFastForward } from './fastForward';
+import { die, restorePerson } from './civFamily';
+import { serializedPlayer } from './player';
+import { serializedAgent } from './agent';
+import { serializedPlayerDescription } from './playerDescription';
+import { serializedAgentDescription } from './agentDescription';
 import {
   RESOURCE_TYPE_IDS,
   isEraId,
@@ -356,6 +361,28 @@ export const civInputs = {
 
   // --- Debug inputs. `sendInput` refuses names starting with `debug`; only internal
   // mutations in `convex/testing.ts` can send these. ------------------------------------
+
+  // Removes someone from the band as a death (repair / storytelling).
+  debugKillPlayer: inputHandler({
+    args: { playerId, cause: v.string() },
+    handler: (game, now, args) => {
+      const player = game.world.players.get(parseGameId('players', args.playerId));
+      if (!player) throw new Error(`No player ${args.playerId}.`);
+      die(game, now, player, args.cause);
+      return null;
+    },
+  }),
+
+  // Brings back an archived person with their knowledge (repair).
+  debugRestorePlayer: inputHandler({
+    args: {
+      player: v.object(serializedPlayer),
+      agent: v.object(serializedAgent),
+      playerDescription: v.object(serializedPlayerDescription),
+      agentDescription: v.object(serializedAgentDescription),
+    },
+    handler: (game, now, args) => restorePerson(game, now, args),
+  }),
 
   // Marks every tech up to and including `era` as discovered and known by every player.
   debugUnlockEra: inputHandler({

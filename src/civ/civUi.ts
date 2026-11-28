@@ -97,7 +97,7 @@ export function techName(id: string) {
 export type CivEventDoc = {
   _id: string;
   _creationTime: number;
-  kind: 'breakthrough' | 'era' | 'taught' | 'built' | 'broadcast' | 'born' | 'died';
+  kind: 'breakthrough' | 'era' | 'taught' | 'built' | 'broadcast' | 'born' | 'died' | 'arrived';
   playerId?: string;
   parentIds?: string[];
   detail?: string;
@@ -136,6 +136,8 @@ export function describeEvent(e: CivEventDoc, names: (id: string) => string): { 
     }
     case 'died':
       return { icon: '🕯️', text: `${who} died${e.detail ? ` of ${e.detail}` : ''}` };
+    case 'arrived':
+      return { icon: '🧭', text: `${who} came from afar and joined the band` };
     case 'broadcast':
       return { icon: '📣', text: `${who}'s ${structure?.name.toLowerCase() ?? 'monument'} shares their knowledge with everyone` };
   }

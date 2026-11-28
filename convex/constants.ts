@@ -149,12 +149,15 @@ export const DEBUG_INPUT_PREFIX = 'debug';
 export const MAX_POPULATION = 8;
 // Chance that an eligible pair's finished conversation results in a child.
 export const BIRTH_CHANCE = 0.5;
-export const BIRTH_MIN_ENERGY = 60;
+export const BIRTH_MIN_ENERGY = 45;
 export const BIRTH_MAX_HUNGER = 40;
 // Parents must be within this many tiles of a burning campfire.
 export const FAMILY_FIRE_RADIUS = 8;
 export const BIRTH_ENERGY_COST = 25;
 export const BIRTH_HUNGER_COST = 15;
+// While the band is smaller than this, a wanderer joins it every NEWCOMER_INTERVAL_DAYS.
+export const BAND_FLOOR = 4;
+export const NEWCOMER_INTERVAL_DAYS = 2;
 
 // ---------------------------------------------------------------------------
 // Ageing and death (all in game days; see data/calendar.ts)
@@ -165,11 +168,11 @@ export const FOUNDER_AGE_DAYS = 16;
 // Children become adults (and can start families) at this age.
 export const ADULT_AGE_DAYS = 4;
 // Elders teach more effectively but no longer have children.
-export const ELDER_AGE_DAYS = 40;
+export const ELDER_AGE_DAYS = 20_000;
 export const ELDER_TEACH_MULTIPLIER = 1.5;
 // Each person's natural lifespan is LIFESPAN_MIN_DAYS plus up to LIFESPAN_SPREAD_DAYS.
-export const LIFESPAN_MIN_DAYS = 48;
-export const LIFESPAN_SPREAD_DAYS = 16;
+export const LIFESPAN_MIN_DAYS = 30_000;
+export const LIFESPAN_SPREAD_DAYS = 0;
 // Starving (no energy, maximum hunger) for this long is fatal.
 export const STARVATION_DEATH_DAYS = 1;
 // Nobody dies if it would leave fewer people than this, so the world never empties.

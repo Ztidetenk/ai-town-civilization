@@ -15,19 +15,22 @@ import {
   LIFESPAN_MIN_DAYS,
   LIFESPAN_SPREAD_DAYS,
   MAX_HUNGER,
+  BAND_FLOOR,
   MAX_POPULATION,
   MIN_SURVIVORS,
+  NEWCOMER_INTERVAL_DAYS,
   STARVATION_DEATH_DAYS,
 } from '../constants';
 import { distance } from '../util/geometry';
-import { Agent } from './agent';
-import { AgentDescription } from './agentDescription';
+import { Agent, SerializedAgent } from './agent';
+import { AgentDescription, SerializedAgentDescription } from './agentDescription';
+import { PlayerDescription, SerializedPlayerDescription } from './playerDescription';
+import type { SerializedPlayer } from './player';
 import type { Conversation } from './conversation';
 import type { Game } from './game';
-import { GameId } from './ids';
+import { GameId, parseGameId } from './ids';
 import { blocked } from './movement';
 import { Player } from './player';
-import { PlayerDescription } from './playerDescription';
 
 // The band's life cycle.
 //
@@ -51,6 +54,15 @@ const CHILD_TRAITS = [
   'bold and restless, eager to try things no one has tried',
   'patient and careful, happiest perfecting one thing at a time',
   'warm and talkative, quick to share whatever they learn',
+];
+
+const NEWCOMER_NAMES = ['Tarn', 'Iska', 'Oren', 'Lume', 'Kesh', 'Mara', 'Juno', 'Bram', 'Nell', 'Corin', 'Yara', 'Dov'];
+
+const NEWCOMER_TRAITS = [
+  'a wanderer who has seen far-off valleys and misses having people around',
+  'a lone hunter, tough and practical, who came looking for a fire to share',
+  'a forager from a scattered band, full of questions about how things work',
+  'a quiet traveller who learns fast by watching others closely',
 ];
 
 export type LifeStage = 'child' | 'adult' | 'elder';
@@ -130,15 +142,67 @@ export function considerBirth(
   bearChild(game, now, a, b, rng);
 }
 
-export function bearChild(game: Game, now: number, a: Player, b: Player, rng: () => number = Math.random) {
-  const names = new Set([...game.playerDescriptions.values()].map((d) => d.name));
-  const name = CHILD_NAMES.find((n) => !names.has(n)) ?? `Child ${game.world.nextId}`;
+/** A sprite nobody is using yet, if there is one. */
+function pickSprite(game: Game, rng: () => number) {
   const usedSprites = new Set(
     [...game.world.players.keys()].map((id) => game.playerDescriptions.get(id)?.character),
   );
   const freeSprites = characters.filter((c) => !usedSprites.has(c.name));
   const pool = freeSprites.length > 0 ? freeSprites : characters;
-  const character = pool[Math.floor(rng() * pool.length)].name;
+  return pool[Math.floor(rng() * pool.length)].name;
+}
+
+/** Adds a new member of the band: a player, its description and an agent to drive it. */
+function addPerson(
+  game: Game,
+  now: number,
+  person: {
+    name: string;
+    character: string;
+    position: { x: number; y: number };
+    knownTech: string[];
+    bornDay: number;
+    parents?: GameId<'players'>[];
+    identity: string;
+    plan: string;
+  },
+) {
+  const playerId = game.allocId('players');
+  game.world.players.set(
+    playerId,
+    new Player({
+      id: playerId,
+      lastInput: now,
+      position: person.position,
+      facing: { dx: 0, dy: 1 },
+      speed: 0,
+      knownTech: person.knownTech,
+      bornDay: person.bornDay,
+      parents: person.parents,
+    }),
+  );
+  game.playerDescriptions.set(
+    playerId,
+    new PlayerDescription({ playerId, character: person.character, name: person.name, description: person.identity }),
+  );
+  const agentId = game.allocId('agents');
+  game.world.agents.set(agentId, new Agent({ id: agentId, playerId }));
+  game.agentDescriptions.set(
+    agentId,
+    new AgentDescription({ agentId, identity: person.identity, plan: person.plan }),
+  );
+  game.descriptionsModified = true;
+  return playerId;
+}
+
+function unusedName(game: Game, names: string[], fallback: string) {
+  const taken = new Set([...game.playerDescriptions.values()].map((d) => d.name));
+  return names.find((n) => !taken.has(n)) ?? `${fallback} ${game.world.nextId}`;
+}
+
+export function bearChild(game: Game, now: number, a: Player, b: Player, rng: () => number = Math.random) {
+  const name = unusedName(game, CHILD_NAMES, 'Child');
+  const character = pickSprite(game, rng);
 
   const position = spawnNear(game, now, a) ?? spawnNear(game, now, b);
   if (!position) {
@@ -154,36 +218,16 @@ export function bearChild(game: Game, now: number, a: Player, b: Player, rng: ()
   // Children grow up knowing what both parents personally understand.
   const inherited = [...a.knownTech].filter((t) => isTechId(t) && b.knownTech.has(t));
 
-  const playerId = game.allocId('players');
-  game.world.players.set(
-    playerId,
-    new Player({
-      id: playerId,
-      lastInput: now,
-      position,
-      facing: { dx: 0, dy: 1 },
-      speed: 0,
-      knownTech: inherited,
-      bornDay: today,
-      parents: [a.id, b.id],
-    }),
-  );
-  const identity = `${name} was born on ${born} to ${nameA} and ${nameB}, and is ${trait}.`;
-  game.playerDescriptions.set(
-    playerId,
-    new PlayerDescription({ playerId, character, name, description: identity }),
-  );
-  const agentId = game.allocId('agents');
-  game.world.agents.set(agentId, new Agent({ id: agentId, playerId }));
-  game.agentDescriptions.set(
-    agentId,
-    new AgentDescription({
-      agentId,
-      identity,
-      plan: `You want to learn everything ${nameA} and ${nameB} know, then discover something new of your own.`,
-    }),
-  );
-  game.descriptionsModified = true;
+  const playerId = addPerson(game, now, {
+    name,
+    character,
+    position,
+    knownTech: inherited,
+    bornDay: today,
+    parents: [a.id, b.id],
+    identity: `${name} was born on ${born} to ${nameA} and ${nameB}, and is ${trait}.`,
+    plan: `You want to learn everything ${nameA} and ${nameB} know, then discover something new of your own.`,
+  });
 
   for (const parent of [a, b]) {
     parent.lastBirthDay = today;
@@ -197,6 +241,87 @@ export function bearChild(game: Game, now: number, a: Player, b: Player, rng: ()
   }
   game.recordCivEvent({ kind: 'born', playerId, parentIds: [a.id, b.id], time: now });
   return playerId;
+}
+
+/**
+ * A small band grows by more than births: while it's below BAND_FLOOR, a wanderer joins
+ * every NEWCOMER_INTERVAL_DAYS, near the camp. They know only the basics, so there is
+ * plenty to teach them. Runs every tick.
+ */
+export function tickNewcomers(game: Game, now: number, rng: () => number = Math.random) {
+  const civ = game.world.civ;
+  const today = game.today(now);
+  const band = [...game.world.players.values()].filter((p) => isBandMember(game, p));
+  if (band.length === 0 || band.length >= BAND_FLOOR || game.world.players.size >= MAX_POPULATION) return;
+  if (civ.lastArrivalDay !== undefined && today < civ.lastArrivalDay + NEWCOMER_INTERVAL_DAYS) return;
+  // Arrive by the camp: next to whoever is nearest a campfire, else anyone.
+  const fires = [...game.world.structures.values()].filter((s) => s.type === 'campfire');
+  const host =
+    band
+      .map((p) => ({ p, d: Math.min(Infinity, ...fires.map((f) => distance(f, p.position))) }))
+      .sort((x, y) => x.d - y.d)[0]?.p ?? band[0];
+  const position = spawnNear(game, now, host);
+  if (!position) return;
+  civ.lastArrivalDay = today;
+  const name = unusedName(game, NEWCOMER_NAMES, 'Wanderer');
+  const trait = NEWCOMER_TRAITS[Math.floor(rng() * NEWCOMER_TRAITS.length)];
+  const age = ADULT_AGE_DAYS + 4 + Math.floor(rng() * 10);
+  const playerId = addPerson(game, now, {
+    name,
+    character: pickSprite(game, rng),
+    position,
+    knownTech: ['observation', 'foraging'],
+    bornDay: today - age,
+    identity: `${name} is ${trait}, and joined the band on ${formatDate(dateFromDays(today))}.`,
+    plan: 'You want to learn everything this band knows, earn your place at their fire, and then discover something new.',
+  });
+  console.log(`${name} came from afar and joined the band.`);
+  game.recordCivEvent({ kind: 'arrived', playerId, time: now });
+  return playerId;
+}
+
+/**
+ * Repair tool: brings back someone exactly as archived (knowledge, research, age, needs
+ * and belongings), standing next to the first band member. Used by `testing:restorePlayer`.
+ */
+export function restorePerson(
+  game: Game,
+  now: number,
+  data: {
+    player: SerializedPlayer;
+    agent: SerializedAgent;
+    playerDescription: SerializedPlayerDescription;
+    agentDescription: SerializedAgentDescription;
+  },
+) {
+  const playerId = parseGameId('players', data.player.id);
+  if (game.world.players.has(playerId)) throw new Error(`${data.player.id} is already in the world.`);
+  const near = [...game.world.players.values()].find((p) => isBandMember(game, p));
+  const position = (near && spawnNear(game, now, near)) ?? data.player.position;
+  const player = new Player({
+    ...data.player,
+    position,
+    lastInput: now,
+    speed: 0,
+    pathfinding: undefined,
+    activity: undefined,
+    task: undefined,
+    starvingSinceDay: undefined,
+  });
+  game.world.players.set(playerId, player);
+  game.playerDescriptions.set(playerId, new PlayerDescription(data.playerDescription));
+  const agentId = parseGameId('agents', data.agent.id);
+  game.world.agents.set(
+    agentId,
+    new Agent({
+      ...data.agent,
+      inProgressOperation: undefined,
+      toRemember: undefined,
+    }),
+  );
+  game.agentDescriptions.set(agentId, new AgentDescription(data.agentDescription));
+  game.descriptionsModified = true;
+  return { playerId, knows: player.knownTech.size };
 }
 
 function spawnNear(game: Game, now: number, parent: Player) {
@@ -242,7 +367,12 @@ export function tickLife(game: Game, now: number) {
     ) {
       cause = 'starvation';
     }
-    if (cause && game.world.players.size > MIN_SURVIVORS) {
+    // Starvation can take anyone above the minimum; old age only once the band is larger
+    // than BAND_FLOOR, so a newcomer arriving never costs the band an elder (and their
+    // knowledge) on the spot.
+    const bandSize = [...game.world.players.values()].filter((p) => isBandMember(game, p)).length;
+    const floor = cause === 'old age' ? BAND_FLOOR : MIN_SURVIVORS;
+    if (cause && bandSize > floor) {
       die(game, now, player, cause);
     }
   }

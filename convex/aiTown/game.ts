@@ -314,7 +314,7 @@ export class Game extends AbstractGame {
    */
   private observeEvent(event: CivEvent) {
     const actor = event.playerId ? this.world.players.get(event.playerId as GameId<'players'>) : undefined;
-    const bandWide = ['era', 'died', 'born', 'broadcast'].includes(event.kind);
+    const bandWide = ['era', 'died', 'born', 'arrived', 'broadcast'].includes(event.kind);
     const name = (id: string | undefined) =>
       (id && this.playerDescriptions.get(id as GameId<'players'>)?.name) || 'someone';
     const thing = (id: string | undefined) => {

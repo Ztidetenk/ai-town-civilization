@@ -271,6 +271,18 @@ export const civEvents = query({
   },
 });
 
+// Everything that happened between two moments, oldest first, for the "while you were
+// away" summary.
+export const civEventsBetween = query({
+  args: { worldId: v.id('worlds'), from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query('civEvents')
+      .withIndex('worldId', (q) => q.eq('worldId', args.worldId).gte('time', args.from).lte('time', args.to))
+      .take(500);
+  },
+});
+
 // What an agent has been thinking: its latest hypothesis, recent research notes, and its
 // short-term memory of action outcomes.
 export const agentMind = query({

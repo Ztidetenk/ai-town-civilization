@@ -225,3 +225,53 @@ export const grantItems = internalMutation({
     return await insertInput(ctx, worldStatus.worldId, 'debugGrantItems', args);
   },
 });
+
+// Brings back someone who died, exactly as they were archived (knowledge, research, age,
+// needs and belongings). e.g. npx convex run testing:restorePlayer '{"playerId": "p:63"}'
+export const restorePlayer = internalMutation({
+  args: { playerId: v.string() },
+  handler: async (ctx, args) => {
+    const { worldStatus } = await getDefaultWorld(ctx.db);
+    const worldId = worldStatus.worldId;
+    const strip = <T extends { _id: unknown; _creationTime: unknown; worldId: unknown }>(doc: T) => {
+      const { _id, _creationTime, worldId: _w, ...rest } = doc;
+      return rest;
+    };
+    const player = await ctx.db
+      .query('archivedPlayers')
+      .withIndex('worldId', (q) => q.eq('worldId', worldId).eq('id', args.playerId))
+      .order('desc')
+      .first();
+    if (!player) throw new Error(`No archived player ${args.playerId}.`);
+    const agent = (await ctx.db
+      .query('archivedAgents')
+      .withIndex('worldId', (q) => q.eq('worldId', worldId))
+      .collect()).filter((a) => a.playerId === args.playerId).pop();
+    if (!agent) throw new Error(`No archived agent for ${args.playerId}.`);
+    const playerDescription = await ctx.db
+      .query('playerDescriptions')
+      .withIndex('worldId', (q) => q.eq('worldId', worldId).eq('playerId', args.playerId))
+      .first();
+    const agentDescription = await ctx.db
+      .query('agentDescriptions')
+      .withIndex('worldId', (q) => q.eq('worldId', worldId).eq('agentId', agent.id))
+      .first();
+    if (!playerDescription || !agentDescription) throw new Error(`Descriptions for ${args.playerId} are gone.`);
+    return await insertInput(ctx, worldId, 'debugRestorePlayer', {
+      player: strip(player),
+      agent: strip(agent),
+      playerDescription: strip(playerDescription),
+      agentDescription: strip(agentDescription),
+    });
+  },
+});
+
+// Removes someone from the band as a death. e.g.
+// npx convex run testing:killPlayer '{"playerId": "p:61", "cause": "a fever"}'
+export const killPlayer = internalMutation({
+  args: { playerId: v.string(), cause: v.string() },
+  handler: async (ctx, args) => {
+    const { worldStatus } = await getDefaultWorld(ctx.db);
+    return await insertInput(ctx, worldStatus.worldId, 'debugKillPlayer', args);
+  },
+});

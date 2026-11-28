@@ -1,6 +1,6 @@
 import * as gentle from '../../data/gentle';
 import { FAST_FORWARD_DAY_MS, GAME_DAY_MS, dayLength, gameDate } from '../../data/calendar';
-import { isFastForwarding, startFastForward, tickFastForward } from './fastForward';
+import { isFastForwarding, spendTimeTogether, startFastForward, tickFastForward } from './fastForward';
 import { RESOURCE_TYPES, RESOURCE_TYPE_IDS, goodsValue, itemValue } from '../../data/techTree';
 import { ELDER_AGE_DAYS, MAX_POPULATION, RESEARCH_COOLDOWN_MS } from '../constants';
 import {
@@ -12,7 +12,7 @@ import {
   roomMakingDrop,
 } from '../agent/cognition';
 import { Agent } from './agent';
-import { ageOf, birthProblem, considerBirth, lifeStage, lifespanDays, tickLife } from './civFamily';
+import { ageOf, birthProblem, considerBirth, lifeStage, lifespanDays, tickLife, tickNewcomers } from './civFamily';
 import { Structure, tileIsOpen } from './civilization';
 import { Conversation } from './conversation';
 import { Game } from './game';
@@ -291,6 +291,9 @@ describe('ageing and death', () => {
     const { game, ada, bo, conversation } = familyScene();
     const cy = addPerson(game, 2, 'Cy', openTileNear(game, 30, 30));
     cy.parents = [ada.id, bo.id];
+    // Old age only takes people from a band bigger than BAND_FLOOR.
+    addPerson(game, 3, 'Di', openTileNear(game, 34, 30));
+    addPerson(game, 4, 'Ed', openTileNear(game, 26, 30));
     ada.inventory = { shells: 9, flint: 2 };
     ada.bornDay = -lifespanDays(ada.id);
     tickLife(game, T0);
@@ -360,13 +363,24 @@ describe('game speed and history', () => {
   test('one history snapshot is recorded per game day', () => {
     const { game, ada } = familyScene();
     ada.inventory = { shells: 4 };
+    game.world.civ.lastArrivalDay = 0; // no wanderer joins during this test
     game.tick(T0);
     game.tick(T0 + 1000);
     expect(game.pendingCivHistory).toEqual([
       expect.objectContaining({ day: 1, population: 2, shells: 4, structures: 1 }),
     ]);
-    game.tick(T0 + GAME_DAY_MS);
+    // Tick through the day (one big jump would look like the servers were off).
+    for (let t = T0 + 60_000; t <= T0 + GAME_DAY_MS; t += 60_000) game.tick(t);
     expect(game.pendingCivHistory.map((h) => h.day)).toEqual([1, 2]);
+  });
+
+  test('the calendar pauses while the engine is stopped', () => {
+    const { game } = familyScene();
+    game.tick(T0);
+    const before = game.today(T0);
+    const later = T0 + 10 * 60 * 60_000; // servers off overnight
+    game.tick(later);
+    expect(game.today(later)).toBeCloseTo(before, 3);
   });
 });
 
@@ -406,7 +420,7 @@ describe('agent suggestions for fire and family', () => {
     ada.inventory = { shells: 2, flint: 3 };
     ada.bornDay = -ELDER_AGE_DAYS;
     const system = buildCognitionMessages(contextFor(game, ada.id, T0), [])[0].content as string;
-    expect(system).toMatch(/You are 40 days old \(elder\)\. As an elder/);
+    expect(system).toMatch(new RegExp(String.raw`You are ${ELDER_AGE_DAYS} days old \(elder\)\. As an elder`));
     expect(system).toMatch(new RegExp(`Money: 2 shells; your goods are worth about ${3 * itemValue('flint')} shells`));
   });
 });
@@ -844,5 +858,61 @@ describe('fast-forward', () => {
       expect(game.world.playerConversation(ada)?.participants.has(ada.id) ?? false).toBe(false);
     }
     expect(() => startFastForward(game, T0, 3)).toThrow(/skip/);
+  });
+});
+
+describe('a growing band', () => {
+  test('a wanderer joins a small band, near the camp, knowing only the basics', () => {
+    const { game } = familyScene();
+    const before = game.world.players.size;
+    const id = tickNewcomers(game, T0, () => 0.1);
+    expect(id).toBeDefined();
+    expect(game.world.players.size).toBe(before + 1);
+    const p = game.world.players.get(id!)!;
+    expect([...p.knownTech].sort()).toEqual(['foraging', 'observation']);
+    expect(game.pendingCivEvents.at(-1)).toMatchObject({ kind: 'arrived', playerId: id });
+    // Not another one the same day.
+    expect(tickNewcomers(game, T0 + 1000, () => 0.1)).toBeUndefined();
+  });
+
+  test('old age spares people while the band is small', () => {
+    const { game, ada } = familyScene();
+    ada.bornDay = -lifespanDays(ada.id);
+    tickLife(game, T0);
+    expect(game.world.players.has(ada.id)).toBe(true);
+  });
+
+  test('during a skip, people together teach each other without a conversation', () => {
+    const { game, ada, bo } = familyScene();
+    game.world.conversations.clear();
+    ada.knownTech = new Set(['observation', 'foraging', 'fire']);
+    bo.knownTech = new Set(['observation', 'foraging']);
+    spendTimeTogether(game, T0, ada, bo, () => 0.99);
+    expect((bo.researchProgress as any).fire ?? (bo.knownTech.has('fire') ? Infinity : 0)).toBeGreaterThan(0);
+  });
+});
+
+describe('camp objects', () => {
+  test('spare food goes on a nearby drying rack', () => {
+    const { game, ada, bo, fire } = familyScene();
+    game.world.conversations.clear();
+    fire.fuelUntil = T0 + GAME_DAY_MS; // a fire is burning, so no fire errands
+    ada.knownTech = new Set(['observation', 'foraging', 'fire', 'cooking']);
+    ada.hunger = 10;
+    ada.energy = 40; // too tired to start a family
+    bo.knownTech = new Set(ada.knownTech); // nothing to teach either way
+    ada.inventory = { berries: 8 };
+    const rack = new Structure({
+      id: 's:90' as GameId<'structures'>,
+      type: 'drying_rack',
+      x: Math.round(ada.position.x) + 2,
+      y: Math.round(ada.position.y),
+      builtBy: ada.id,
+      builtAt: T0,
+      contents: {},
+    } as any);
+    game.world.structures.set(rack.id, rack);
+    const ctx = contextFor(game, ada.id, T0);
+    expect(ctx.suggestion?.action).toMatchObject({ kind: 'store', structureId: rack.id, direction: 'deposit', itemId: 'berries', quantity: 5 });
   });
 });

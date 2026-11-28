@@ -15,6 +15,7 @@ import { useServerGame } from '../hooks/serverGame.ts';
 import { useCivToasts } from '../hooks/useCivToasts.ts';
 import TopBar from './TopBar.tsx';
 import Codex from './Codex.tsx';
+import AwaySummary from './AwaySummary.tsx';
 import Chronicle from './Chronicle.tsx';
 import Roster from './Roster.tsx';
 import ChronicleTicker from './ChronicleTicker.tsx';
@@ -158,6 +159,9 @@ https://github.com/michalochman/react-pixi-fiber/issues/145#issuecomment-5315492
           </div>
         </aside>
       </main>
+
+      {/* What happened during a skip, or since the last visit. */}
+      {game && worldId && <AwaySummary worldId={worldId} game={game} />}
 
       {/* The Codex opens over the whole workspace, like a book laid on the desk. */}
       {codexOpen && game && (
