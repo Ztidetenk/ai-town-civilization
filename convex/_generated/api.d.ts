@@ -30,6 +30,7 @@ import type * as aiTown_civTick from "../aiTown/civTick.js";
 import type * as aiTown_civilization from "../aiTown/civilization.js";
 import type * as aiTown_conversation from "../aiTown/conversation.js";
 import type * as aiTown_conversationMembership from "../aiTown/conversationMembership.js";
+import type * as aiTown_fastForward from "../aiTown/fastForward.js";
 import type * as aiTown_game from "../aiTown/game.js";
 import type * as aiTown_ids from "../aiTown/ids.js";
 import type * as aiTown_inputHandler from "../aiTown/inputHandler.js";
@@ -97,6 +98,7 @@ declare const fullApi: ApiFromModules<{
   "aiTown/civilization": typeof aiTown_civilization;
   "aiTown/conversation": typeof aiTown_conversation;
   "aiTown/conversationMembership": typeof aiTown_conversationMembership;
+  "aiTown/fastForward": typeof aiTown_fastForward;
   "aiTown/game": typeof aiTown_game;
   "aiTown/ids": typeof aiTown_ids;
   "aiTown/inputHandler": typeof aiTown_inputHandler;

@@ -1,11 +1,13 @@
 import * as gentle from '../../data/gentle';
-import { GAME_DAY_MS, gameDate } from '../../data/calendar';
+import { FAST_FORWARD_DAY_MS, GAME_DAY_MS, dayLength, gameDate } from '../../data/calendar';
+import { isFastForwarding, startFastForward, tickFastForward } from './fastForward';
 import { RESOURCE_TYPES, RESOURCE_TYPE_IDS, goodsValue, itemValue } from '../../data/techTree';
 import { ELDER_AGE_DAYS, MAX_POPULATION, RESEARCH_COOLDOWN_MS } from '../constants';
 import {
   buildCognitionContext,
   buildCognitionMessages,
   extractResearchTag,
+  isHoarding,
   parseDecision,
   roomMakingDrop,
 } from '../agent/cognition';
@@ -757,6 +759,16 @@ describe('fetching what a discovery still needs', () => {
     expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('stone');
   });
 
+  test('a plan whose materials are already carried does not send them to research too early', () => {
+    const { game, ada } = haftingScene({ wood: 6 });
+    const ctx = contextFor(game, ada.id, T0, {
+      goalTechId: 'hafting',
+      agreedPlan: { text: 'gather 5 sturdy pieces of wood for hafting.', with: ['p:1'] },
+    });
+    expect(ctx.suggestion?.action.kind).not.toBe('research');
+    expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('stone');
+  });
+
   test('a plan naming branches still means wood when there is too little', () => {
     const { game, ada } = haftingScene({ wood: 1 });
     const ctx = contextFor(game, ada.id, T0, {
@@ -766,10 +778,71 @@ describe('fetching what a discovery still needs', () => {
     expect(yields(game, (ctx.suggestion!.action as any).targetId)).toBe('wood');
   });
 
+  test("a full pack never sets down the goal's materials once they are in hand", () => {
+    const { game, ada } = haftingScene({ stone: 2, wood: 12, fiber: 3 });
+    const ctx = contextFor(game, ada.id, T0, { goalTechId: 'hafting' });
+    const stone = [...game.world.resourceNodes.values()].find((n) => RESOURCE_TYPES[n.type].yields === 'fiber')!;
+    const drop = roomMakingDrop({ world: game.world.serialize(), playerId: ada.id }, ctx, {
+      kind: 'gather',
+      targetId: stone.id,
+      quantity: 5,
+    });
+    expect(drop?.action).toMatchObject({ kind: 'drop', itemId: 'wood' });
+    expect((drop!.action as any).quantity).toBeLessThanOrEqual(10); // keeps the 2 hafting needs
+  });
+
+  test('gathering more of something already carried in plenty is hoarding', () => {
+    const { game, ada } = haftingScene({ wood: 8 });
+    const ctx = contextFor(game, ada.id, T0, { goalTechId: 'hafting' });
+    const raw = { world: game.world.serialize(), playerId: ada.id };
+    const nodeFor = (item: string) =>
+      [...game.world.resourceNodes.values()].find((n) => RESOURCE_TYPES[n.type].yields === item)!.id;
+    expect(isHoarding(raw, ctx, { kind: 'gather', targetId: nodeFor('wood') })).toBe(true);
+    expect(isHoarding(raw, ctx, { kind: 'gather', targetId: nodeFor('stone') })).toBe(false);
+    ada.inventory = { wood: 2 };
+    const light = { world: game.world.serialize(), playerId: ada.id };
+    expect(isHoarding(light, ctx, { kind: 'gather', targetId: nodeFor('wood') })).toBe(false);
+  });
+
   test('people who know the same things are described as having nothing to teach', () => {
     const { game, ada } = haftingScene({});
     const ctx = contextFor(game, ada.id, T0);
     const prompt = buildCognitionMessages(ctx, []).map((m) => m.content).join('\n');
     expect(prompt).toMatch(/Bo, .*knows everything you know/);
+  });
+});
+
+describe('fast-forward', () => {
+  test('skipping a day shortens days, agents act on instinct with no LLM call, then it ends', () => {
+    const { game, ada } = familyScene();
+    game.world.conversations.clear();
+    ada.hunger = 70; // instinct: go and eat
+    ada.inventory = { berries: 3 };
+    const before = dayLength(game.world.civ.clock(T0));
+    startFastForward(game, T0, 1);
+    expect(isFastForwarding(game)).toBe(true);
+    expect(dayLength(game.world.civ.clock(T0))).toBe(FAST_FORWARD_DAY_MS);
+
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    agent.tick(game, T0 + 10);
+    expect(agent.inProgressOperation).toBeUndefined();
+    expect(game.pendingOperations).toHaveLength(0);
+    expect(ada.hunger).toBeLessThan(70);
+
+    // One shortened day later the skip ends and the old day length is back.
+    tickFastForward(game, T0 + FAST_FORWARD_DAY_MS + 1_000);
+    expect(isFastForwarding(game)).toBe(false);
+    expect(dayLength(game.world.civ.clock(T0 + FAST_FORWARD_DAY_MS + 2_000))).toBe(before);
+  });
+
+  test('no conversations while fast-forwarding', () => {
+    const { game, ada } = familyScene();
+    startFastForward(game, T0, 7);
+    const agent = [...game.world.agents.values()].find((a) => a.playerId === ada.id)!;
+    if (game.world.playerConversation(ada)) {
+      agent.tick(game, T0 + 10);
+      expect(game.world.playerConversation(ada)?.participants.has(ada.id) ?? false).toBe(false);
+    }
+    expect(() => startFastForward(game, T0, 3)).toThrow(/skip/);
   });
 });

@@ -34,6 +34,7 @@ import { SEASON_GROWTH, gameDate } from '../../data/calendar';
 import type { Game } from './game';
 import { parseGameId } from './ids';
 import type { Player } from './player';
+import { tickFastForward } from './fastForward';
 
 // Cap on simulated elapsed time per tick, so a long pause never applies a huge jump.
 const MAX_TICK_DT = 5_000;
@@ -68,6 +69,7 @@ export function tickCivilization(game: Game, now: number) {
   }
   tickLife(game, now);
   recordDailySnapshot(game, now);
+  tickFastForward(game, now);
 }
 
 /** Records population, ideas, money and buildings once per game day for the history chart. */

@@ -41,6 +41,8 @@ export class Agent {
   };
   // Circuit breaker: game time of this agent's last LLM cognition call.
   lastCognitionAt?: number;
+  // When this agent last acted on instinct during a fast-forward (not saved: a cooldown).
+  lastInstinctAt?: number;
   // The tech this agent is currently working toward (details live in `researchLogs`).
   goalTechId?: string;
   // Reflection bookkeeping (the reflections themselves live in the `memories` table):
@@ -126,6 +128,12 @@ export class Agent {
       if (survivalReflex(game, now, player)) {
         return;
       }
+      // Fast-forwarding: act on instinct, with no LLM calls, plans or reflections.
+      // (Through the game, so this module doesn't import the cognition code: import cycle.)
+      if (game.world.civ.fastForwardUntilDay !== undefined) {
+        game.actOnInstinct(now, this, player);
+        return;
+      }
       // Plan the day each morning, and reconsider the plan when something important happens.
       const planMode = this.planningDue(game, now);
       if (planMode) {
@@ -157,6 +165,11 @@ export class Agent {
         agentId: this.id,
         playerId: this.playerId,
       });
+      return;
+    }
+    // No talking while fast-forwarding: conversations need the language model.
+    if (conversation && game.world.civ.fastForwardUntilDay !== undefined) {
+      conversation.leave(game, now, player);
       return;
     }
     if (conversation && member) {

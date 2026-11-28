@@ -28,6 +28,7 @@ import {
   buildCognitionMessages,
   extractResearchTag,
   isFarewell,
+  isHoarding,
   parseDecision,
   roomMakingDrop,
 } from '../agent/cognition';
@@ -547,6 +548,15 @@ export const agentThink = internalAction({
           console.log(
             `${context.name} keeps failing at ${action.kind}; following the hint ${JSON.stringify(context.suggestion.action)} instead.`,
           );
+          action = context.suggestion.action;
+        }
+        // Gathering more of something already carried in plenty: do the hint instead.
+        if (
+          context.suggestion &&
+          isHoarding({ world: raw.world, playerId: args.playerId }, context, action as any) &&
+          JSON.stringify(context.suggestion.action) !== JSON.stringify(action)
+        ) {
+          console.log(`${context.name} already carries plenty; following the hint ${JSON.stringify(context.suggestion.action)} instead.`);
           action = context.suggestion.action;
         }
         // A gather the pack can't hold even one more of: set something down first.

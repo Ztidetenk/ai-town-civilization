@@ -277,6 +277,9 @@ export const serializedCivilization = {
   anchorDay: v.optional(v.number()),
   // The last game day a history snapshot was recorded for.
   lastSnapshotDay: v.optional(v.number()),
+  // While fast-forwarding: the game day to stop at, and the day length to return to.
+  fastForwardUntilDay: v.optional(v.number()),
+  fastForwardPrevDayLengthMs: v.optional(v.number()),
 };
 
 // One row per game day in the `civHistory` table, for the history chart.
@@ -300,6 +303,8 @@ export class Civilization {
   anchorTime?: number;
   anchorDay?: number;
   lastSnapshotDay?: number;
+  fastForwardUntilDay?: number;
+  fastForwardPrevDayLengthMs?: number;
 
   constructor(serialized: SerializedCivilization) {
     this.discovered = new Map();
@@ -316,6 +321,8 @@ export class Civilization {
     this.anchorTime = serialized.anchorTime;
     this.anchorDay = serialized.anchorDay;
     this.lastSnapshotDay = serialized.lastSnapshotDay;
+    this.fastForwardUntilDay = serialized.fastForwardUntilDay;
+    this.fastForwardPrevDayLengthMs = serialized.fastForwardPrevDayLengthMs;
   }
 
   /** Calendar state for data/calendar.ts (founded "now" if the world predates it). */
@@ -357,6 +364,8 @@ export class Civilization {
       anchorTime: this.anchorTime,
       anchorDay: this.anchorDay,
       lastSnapshotDay: this.lastSnapshotDay,
+      fastForwardUntilDay: this.fastForwardUntilDay,
+      fastForwardPrevDayLengthMs: this.fastForwardPrevDayLengthMs,
     };
   }
 }

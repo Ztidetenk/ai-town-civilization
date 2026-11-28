@@ -14,6 +14,10 @@
 export const GAME_DAY_MS = 8 * 60_000;
 /** Day lengths (in real minutes) offered by the speed control. */
 export const DAY_LENGTH_OPTIONS_MIN = [2, 4, 8, 16] as const;
+/** Fast-forward skips offered in the UI, in game days (convex/aiTown/fastForward.ts). */
+export const FAST_FORWARD_OPTIONS_DAYS = [1, 7] as const;
+/** Real time a game day lasts while fast-forwarding. */
+export const FAST_FORWARD_DAY_MS = 60_000;
 export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'] as const;
 export type Season = (typeof SEASONS)[number];
 /** How fast wild plants and farms regrow in each season (1 = normal). */

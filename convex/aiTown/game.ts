@@ -36,6 +36,7 @@ import {
 } from './civilization';
 import { elapsedDays } from '../../data/calendar';
 import { tickCivilization } from './civTick';
+import { actOnInstinct } from './fastForward';
 import { considerBirth } from './civFamily';
 import { passiveLearning } from './civActions';
 import type { Conversation } from './conversation';
@@ -375,6 +376,11 @@ export class Game extends AbstractGame {
    * Records an action outcome in an agent's short-term memory (`agentScratchpad`) so its
    * next prompt can learn from it. Humans don't have prompts, so their outcomes are dropped.
    */
+  /** While fast-forwarding, the idle agent does what its instinct says (fastForward.ts). */
+  actOnInstinct(now: number, agent: Agent, player: Player) {
+    actOnInstinct(this, now, agent, player);
+  }
+
   logOutcome(playerId: GameId<'players'>, entry: Omit<ScratchpadEntry, 'playerId'>) {
     const isAgent = [...this.world.agents.values()].some((a) => a.playerId === playerId);
     if (!isAgent) return;

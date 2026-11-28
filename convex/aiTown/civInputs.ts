@@ -27,6 +27,7 @@ import { ActionResult, fail, ok } from './civRules';
 import { movePlayer } from './movement';
 import { Conversation } from './conversation';
 import { DAY_LENGTH_OPTIONS_MIN, retime } from '../../data/calendar';
+import { startFastForward, stopFastForward } from './fastForward';
 import {
   RESOURCE_TYPE_IDS,
   isEraId,
@@ -278,8 +279,28 @@ export const civInputs = {
         throw new Error(`Day length must be one of ${DAY_LENGTH_OPTIONS_MIN.join(', ')} minutes.`);
       }
       const civ = game.world.civ;
+      if (civ.fastForwardUntilDay !== undefined) {
+        // Mid-skip: this is the speed to return to afterwards.
+        civ.fastForwardPrevDayLengthMs = args.minutes * 60_000;
+        return { minutes: args.minutes };
+      }
       civ.setClock(retime(civ.clock(now), now, args.minutes * 60_000));
       return { minutes: args.minutes };
+    },
+  }),
+
+  // Skips ahead `days` game days with agents acting on instinct (see fastForward.ts).
+  fastForward: inputHandler({
+    args: { days: v.number() },
+    handler: (game, now, args) => startFastForward(game, now, args.days),
+  }),
+
+  // Ends a fast-forward early; normal thinking resumes.
+  stopFastForward: inputHandler({
+    args: {},
+    handler: (game, now) => {
+      stopFastForward(game, now);
+      return null;
     },
   }),
 

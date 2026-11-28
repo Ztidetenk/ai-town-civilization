@@ -60,6 +60,8 @@ export default function TopBar({
             clock={game.world.civ.foundedAt === undefined ? undefined : game.world.civ.clock(Date.now())}
             population={game.world.players.size}
             engineId={engineId}
+            fastForwardUntilDay={game.world.civ.fastForwardUntilDay}
+            returnDayLengthMs={game.world.civ.fastForwardPrevDayLengthMs}
           />
         )}
         <div className="hidden sm:block h-8 w-px bg-char" />

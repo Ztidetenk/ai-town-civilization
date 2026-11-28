@@ -82,6 +82,8 @@ export type CognitionRaw = {
    * out of sight are listed from memory (possibly stale) and unseen ones aren't listed.
    */
   knownPlaces?: Array<{ objectId: string; state: string; seenAt: number }>;
+  /** No conversations possible (fast-forward): the hint never suggests talking. */
+  noTalk?: boolean;
 };
 
 type FrontierTech = {
@@ -153,8 +155,9 @@ export type CognitionContext = {
 };
 
 const MAX_FRONTIER = 5;
-// Carrying at least this many of an item counts as "plenty" in the prompt, to curb hoarding.
-const PLENTY = 8;
+// Carrying at least this many of an item (beyond what the goal needs) counts as "plenty":
+// the prompt says so, and gathering more is overridden as hoarding.
+const PLENTY = 5;
 const MAX_PEOPLE = 3;
 const MAX_CRAFTABLE = 5;
 const MAX_SCRATCHPAD_IN_PROMPT = 5;
@@ -180,6 +183,53 @@ function neededItems(goal: TechId | undefined, frontier: FrontierTech[], player:
     for (const { item } of missingItems(player.inventory, TECHS[t].requiredResources)) needed.add(item);
   }
   return needed;
+}
+
+/**
+ * How many of each item to hold on to for the goal and frontier: their prototype
+ * materials (even once carried, so they aren't set down again), plus the inputs of any
+ * crafted material still missing (fiber for rope).
+ */
+export function reservedItems(
+  goal: TechId | undefined,
+  frontier: Array<{ id: string }>,
+  player: Player,
+): Partial<Record<ItemId, number>> {
+  const reserved: Partial<Record<ItemId, number>> = {};
+  const keep = (item: ItemId, n: number) => (reserved[item] = Math.max(reserved[item] ?? 0, n));
+  const techs = [goal, ...frontier.map((f) => f.id)].filter((t): t is TechId => !!t && isTechId(t));
+  for (const t of techs) {
+    const required = TECHS[t].requiredResources as Partial<Record<ItemId, number>>;
+    for (const [item, n] of Object.entries(required) as Array<[ItemId, number]>) keep(item, n);
+    for (const { item, missing } of missingItems(player.inventory, required)) {
+      const recipe = RECIPE_IDS.map((r) => RECIPES[r]).find((r) => r.output.item === item);
+      if (!recipe) continue;
+      const batches = Math.ceil(missing / recipe.output.quantity);
+      for (const [input, n] of Object.entries(recipe.inputs) as Array<[ItemId, number]>) keep(input, n * batches);
+    }
+  }
+  return reserved;
+}
+
+/**
+ * Whether `action` gathers more of something already carried in plenty (more than the
+ * goal and frontier need, and at least PLENTY). Small models love piling up wood.
+ */
+export function isHoarding(
+  raw: Pick<CognitionRaw, 'world' | 'playerId'>,
+  context: Pick<CognitionContext, 'frontier'> & { goal?: { id: string } },
+  action: { kind: string; targetId?: string },
+): boolean {
+  if (action.kind !== 'gather' || !action.targetId) return false;
+  const world = new World(raw.world);
+  const player = world.players.get(raw.playerId as GameId<'players'>);
+  const node = [...world.resourceNodes.values()].find((n) => n.id === action.targetId);
+  if (!player || !node) return false;
+  const item = RESOURCE_TYPES[node.type].yields;
+  if (ITEMS[item].food) return false;
+  const goalId = context.goal && isTechId(context.goal.id) ? context.goal.id : undefined;
+  const reserve = reservedItems(goalId, context.frontier, player)[item] ?? 0;
+  return (player.inventory[item] ?? 0) >= Math.max(PLENTY, reserve);
 }
 
 export function buildCognitionContext(raw: CognitionRaw, now: number): CognitionContext {
@@ -400,7 +450,8 @@ export function buildCognitionContext(raw: CognitionRaw, now: number): Cognition
       known,
       goalId,
       frontier,
-      people,
+      people: raw.noTalk ? [] : people,
+      noTalk: raw.noTalk,
       craftable,
       buildable,
       now,
@@ -996,14 +1047,15 @@ export function lightenSuggestion(
   quantity: number,
 ): CognitionContext['suggestion'] {
   const { world, player } = args;
-  const needed = neededItems(args.goalId, args.frontier, player);
+  const reserved = reservedItems(args.goalId, args.frontier, player);
   const capacity = carryCapacity(world, player);
   const room = inventoryWeight(player.inventory) + ITEMS[item].weight * Math.max(1, quantity) - capacity;
   const options = (Object.entries(player.inventory) as Array<[ItemId, number]>)
-    .filter(([i, q]) => isItemId(i) && q > 0 && i !== item && i !== 'shells' && !needed.has(i))
+    .filter(([i, q]) => isItemId(i) && q > 0 && i !== item && i !== 'shells')
     .map(([i, q]) => {
-      // Keep one of each tool and a little food; everything else can go.
-      const keep = ITEMS[i].tool ? 1 : ITEMS[i].food ? 2 : 0;
+      // Keep what the goal and frontier need, one of each tool and a little food;
+      // everything else can go.
+      const keep = Math.max(reserved[i] ?? 0, ITEMS[i].tool ? 1 : ITEMS[i].food ? 2 : 0);
       return { item: i, spare: Math.max(0, q - keep), weight: ITEMS[i].weight };
     })
     .filter((o) => o.spare > 0 && o.weight > 0)
@@ -1032,6 +1084,7 @@ function suggestNextStepRaw(args: {
   agreedPlan?: string;
   /** The current block of today's plan. */
   planBlock?: PlanBlock;
+  noTalk?: boolean;
 }): CognitionContext['suggestion'] {
   const { world, player, known, goalId, frontier, people, craftable, buildable, now, today, ids, agreedPlan } =
     args;
@@ -1081,7 +1134,7 @@ function suggestNextStepRaw(args: {
   }
 
   // 2. Grow the band: two well-fed adults by a burning fire who talk may start a family.
-  const family = familySuggestion(world, player, now, today);
+  const family = args.noTalk ? undefined : familySuggestion(world, player, now, today);
   if (family) return family;
 
   // 3. Fire is the key to cooking and to families: build or relight one if nobody has.
@@ -1255,7 +1308,14 @@ export function planSuggestion(
   const { world, player, known, frontier, craftable, buildable, ids } = args;
   const recipe = craftable.find((r) => mentions(plan, r, RECIPES[r as keyof typeof RECIPES].name));
   const build = buildable.find((x) => x.site && mentions(plan, x.type, x.name));
-  const tech = frontier.find((f) => mentions(plan, f.id, f.name));
+  // Only research what can actually be advanced: theory still open, or the prototype
+  // materials in hand.
+  const tech = frontier.find((f) => {
+    if (!mentions(plan, f.id, f.name) || !isTechId(f.id)) return false;
+    const def = TECHS[f.id];
+    const theoryDone = (player.researchProgress[f.id] ?? 0) >= def.requiredCognitiveProgress;
+    return !theoryDone || missingItems(player.inventory, def.requiredResources).length === 0;
+  });
   if (recipe && CRAFT_WORDS.test(plan)) return { action: { kind: 'craft', recipeId: recipe }, why };
   if (build && BUILD_WORDS.test(plan)) {
     return { action: { kind: 'build', structureType: build.type, x: build.site!.x, y: build.site!.y }, why };
