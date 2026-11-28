@@ -154,7 +154,12 @@ export async function chatCompletion(
         ...AuthHeaders(),
       },
 
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        // NVIDIA's Nemotron models reason at length before answering unless told not to,
+        // which is slow and can use up max_tokens before any answer (content: null).
+        ...(config.url.includes('nvidia.com') ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      }),
     });
     if (!result.ok) {
       const error = await result.text();
@@ -172,8 +177,9 @@ export async function chatCompletion(
     } else {
       const json = (await result.json()) as CreateChatCompletionResponse;
       const content = json.choices[0].message?.content;
-      if (content === undefined) {
-        throw new Error('Unexpected result from OpenAI: ' + JSON.stringify(json));
+      if (content === undefined || content === null) {
+        // e.g. a reasoning model that ran out of tokens before answering: try again.
+        throw { retry: true, error: new Error('Empty reply from the model: ' + JSON.stringify(json).slice(0, 300)) };
       }
       console.log(content);
       return content;
@@ -227,6 +233,12 @@ export async function fetchEmbeddingBatch(texts: string[]) {
       body: JSON.stringify({
         model: config.embeddingModel,
         input: texts.map((text) => text.replace(/\n/g, ' ')),
+        // NVIDIA's hosted embedding models need to know what the text is for. Memories are
+        // both stored and searched, so treat everything the same way.
+        // Their newer models also return larger vectors unless asked for this size.
+        ...(config.url.includes('nvidia.com')
+          ? { input_type: 'passage', truncate: 'END', dimensions: EMBEDDING_DIMENSION }
+          : {}),
       }),
     });
     if (!result.ok) {

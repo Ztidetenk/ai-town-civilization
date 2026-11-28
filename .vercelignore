@@ -1,2 +1,7 @@
 convex-local*
 convex_local*
+.claude
+.convex
+.env*
+dist
+node_modules

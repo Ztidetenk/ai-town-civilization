@@ -275,3 +275,38 @@ export const killPlayer = internalMutation({
     return await insertInput(ctx, worldStatus.worldId, 'debugKillPlayer', args);
   },
 });
+
+// After switching embedding models, old vectors don't match new ones: drop them (and the
+// cache) so the embedding cron re-indexes every memory with the new model, a batch at a time.
+// npx convex run testing:reindexMemories '{}'
+export const reindexMemories = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args): Promise<string> => {
+    const page = await ctx.db.query('memories').paginate({ cursor: args.cursor ?? null, numItems: 200 });
+    for (const m of page.page) {
+      if (!m.embeddingId) continue;
+      const e = await ctx.db.get(m.embeddingId);
+      if (e) await ctx.db.delete(m.embeddingId);
+      await ctx.db.patch(m._id, { embeddingId: undefined });
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.testing.reindexMemories, { cursor: page.continueCursor });
+      return 'continuing';
+    }
+    for (const c of await ctx.db.query('embeddingsCache').take(4000)) await ctx.db.delete(c._id);
+    return 'done';
+  },
+});
+
+// Starts the engine whatever state the world says it's in (e.g. after importing a world
+// into a new deployment). npx convex run testing:restart '{}'
+export const restart = internalMutation({
+  handler: async (ctx) => {
+    const { worldStatus, engine } = await getDefaultWorld(ctx.db);
+    if (engine.running) return 'already running';
+    await ctx.db.patch(worldStatus._id, { status: 'running' });
+    await startEngine(ctx, worldStatus.worldId);
+    return 'started';
+  },
+});
+
