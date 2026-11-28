@@ -1092,6 +1092,25 @@ export function nearestFoodSource(game: Game, player: Player): ResourceNode | un
  * there's nothing to eat and hunger or exhaustion gets serious, sets down whatever is too
  * heavy and walks to the nearest wild food to gather some. Returns true if it acted.
  */
+/**
+ * The moment of proof needs no deliberation: when someone has fully worked out an idea and
+ * carries everything its prototype takes, they build it now, without an LLM call. (Small
+ * models otherwise get distracted and sit on a finished discovery for days.)
+ */
+export function proveReflex(game: Game, now: number, player: Player): boolean {
+  if (inConversation(game, player)) return false;
+  for (const [techId, progress] of Object.entries(player.researchProgress)) {
+    if (!isTechId(techId) || progress < TECHS[techId].requiredCognitiveProgress) continue;
+    if (missingItems(player.inventory, TECHS[techId].requiredResources).length > 0) continue;
+    if (researchProblem(game, now, player, techId)) continue;
+    const result = research(game, now, player, { techId });
+    if (!result.ok) continue;
+    game.logOutcome(player.id, { kind: 'success', action: 'research', text: `Proved it on the spot. ${result.message}` });
+    return true;
+  }
+  return false;
+}
+
 export function survivalReflex(game: Game, now: number, player: Player): boolean {
   if (player.hunger < REFLEX_HUNGER && player.energy > REFLEX_ENERGY) return false;
   const best = bestCarriedFood(player);

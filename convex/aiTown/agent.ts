@@ -20,7 +20,7 @@ import { MutationCtx } from '../_generated/server';
 import { distance } from '../util/geometry';
 import { internal } from '../_generated/api';
 import { movePlayer } from './movement';
-import { bestCarriedFood, isStarving, survivalReflex } from './civActions';
+import { bestCarriedFood, isStarving, proveReflex, survivalReflex } from './civActions';
 import { dayLength, gameDate } from '../../data/calendar';
 import { REACT_COOLDOWN_GAME_HOURS } from '../agent/planPrompts';
 import {
@@ -126,6 +126,10 @@ export class Agent {
       }
       // Reflexes don't need a brain: eat when starving or exhausted, without an LLM call.
       if (survivalReflex(game, now, player)) {
+        return;
+      }
+      // A finished idea with its materials in hand gets proved straight away.
+      if (proveReflex(game, now, player)) {
         return;
       }
       // Fast-forwarding: act on instinct, with no LLM calls, plans or reflections.

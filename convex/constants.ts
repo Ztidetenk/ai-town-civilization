@@ -107,7 +107,8 @@ export const RESOURCE_SEED = 1337;
 // ---------------------------------------------------------------------------
 
 // Minimum game time between an agent's LLM cognition calls.
-export const MIN_LLM_COOLDOWN_MS = 12_000;
+// 20s keeps a band of ~8 under a free hosted API's limit (about 40 requests a minute).
+export const MIN_LLM_COOLDOWN_MS = 20_000;
 // Prompt context caps.
 export const MAX_PROMPT_MEMORIES = 3;
 export const MAX_PROMPT_ENTITIES = 5;

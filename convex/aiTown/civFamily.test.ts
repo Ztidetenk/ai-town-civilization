@@ -1,6 +1,7 @@
 import * as gentle from '../../data/gentle';
 import { FAST_FORWARD_DAY_MS, GAME_DAY_MS, dayLength, gameDate } from '../../data/calendar';
 import { isFastForwarding, spendTimeTogether, startFastForward, tickFastForward } from './fastForward';
+import { proveReflex } from './civActions';
 import { RESOURCE_TYPES, RESOURCE_TYPE_IDS, goodsValue, itemValue } from '../../data/techTree';
 import { ELDER_AGE_DAYS, MAX_POPULATION, RESEARCH_COOLDOWN_MS } from '../constants';
 import {
@@ -914,5 +915,20 @@ describe('camp objects', () => {
     game.world.structures.set(rack.id, rack);
     const ctx = contextFor(game, ada.id, T0);
     expect(ctx.suggestion?.action).toMatchObject({ kind: 'store', structureId: rack.id, direction: 'deposit', itemId: 'berries', quantity: 5 });
+  });
+});
+
+describe('proving a finished idea', () => {
+  test('with the theory done and the materials in hand, it is proved on the spot', () => {
+    const { game, ada } = familyScene();
+    game.world.conversations.clear();
+    ada.knownTech = new Set(['observation', 'foraging', 'stone_knapping', 'cordage']);
+    ada.researchProgress = { hafting: 80 };
+    ada.inventory = { wood: 2 };
+    expect(proveReflex(game, T0, ada)).toBe(false); // stone and rope still missing
+    ada.inventory = { wood: 2, stone: 2, rope: 1 };
+    expect(proveReflex(game, T0, ada)).toBe(true);
+    expect(ada.knownTech.has('hafting')).toBe(true);
+    expect(game.pendingCivEvents).toContainEqual(expect.objectContaining({ kind: 'breakthrough', techId: 'hafting' }));
   });
 });
